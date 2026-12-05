@@ -1,8 +1,8 @@
 diff --git a/apps/web/src/cloud/publicConfig.ts b/apps/web/src/cloud/publicConfig.ts
-index ec9cf15..794d1c4 100644
+index 60f5d1f8..44f62993 100644
 --- a/apps/web/src/cloud/publicConfig.ts
 +++ b/apps/web/src/cloud/publicConfig.ts
-@@ -71,50 +71,13 @@ export function relayTelemetryEnabled(): boolean | null {
+@@ -80,50 +80,13 @@ export function relayTelemetryEnabled(): boolean | null {
  }
  
  export function resolveRelayTracingConfig() {
@@ -58,11 +58,11 @@ index ec9cf15..794d1c4 100644
  
  export function resolveRelayClerkTokenOptions() {
 diff --git a/apps/web/vite.config.ts b/apps/web/vite.config.ts
-index 073fca7..414b073 100644
+index 047f8f60..2bf5e456 100644
 --- a/apps/web/vite.config.ts
 +++ b/apps/web/vite.config.ts
-@@ -36,13 +36,15 @@ const explicitHost = process.env.HOST?.trim();
- const host = explicitHost || "localhost";
+@@ -39,13 +39,15 @@ const explicitHost = runnerHost && inheritedHost !== runnerHost ? undefined : in
+ const host = runnerHost || explicitHost || "127.0.0.1";
  const configuredWsUrl = isSingleOriginDev ? undefined : process.env.VITE_WS_URL?.trim();
  const configuredHttpUrl = isSingleOriginDev ? undefined : process.env.VITE_HTTP_URL?.trim();
 -const configuredRelayUrl = repoEnv.VITE_T3CODE_RELAY_URL?.trim() || "";

@@ -1,9 +1,13 @@
 diff --git a/apps/server/src/guest/GuestShareService.test.ts b/apps/server/src/guest/GuestShareService.test.ts
-index 32b7414d23..5bd8ad8802 100644
+index f6754ce2..8bf79f66 100644
 --- a/apps/server/src/guest/GuestShareService.test.ts
 +++ b/apps/server/src/guest/GuestShareService.test.ts
-@@ -8,12 +8,15 @@ import {
-   GuestShareId,
+@@ -5,15 +5,19 @@ import {
+   ChatAttachmentId,
+   CommandId,
+   EventId,
++  GuestShareId,
+   GUEST_SHARE_TTL_MS,
    type GuestStreamEvent,
    MessageId,
 +  NodeId,
@@ -18,7 +22,7 @@ index 32b7414d23..5bd8ad8802 100644
    type ServerDirectEndpoint,
    ThreadId,
    TurnItemId,
-@@ -200,6 +203,126 @@ const shareThreadFor = Effect.fn(function* (threadId: ThreadId, overLan = false)
+@@ -201,6 +205,126 @@ const shareThreadFor = Effect.fn(function* (threadId: ThreadId, overLan = false)
  });
  const shareThread = shareThreadFor(threadId);
  
@@ -145,7 +149,7 @@ index 32b7414d23..5bd8ad8802 100644
  it.effect("spends an invite once and ends the guest stream when the owner stops sharing", () =>
    Effect.gen(function* () {
      const { orchestrator, guestShares, credential } = yield* shareThread;
-@@ -306,6 +429,70 @@ it.effect("starts a stream with the runs and items already in the thread", () =>
+@@ -295,6 +419,70 @@ it.effect("starts a stream with the runs and items already in the thread", () =>
    }).pipe(Effect.provide(layerTest)),
  );
  
@@ -217,7 +221,7 @@ index 32b7414d23..5bd8ad8802 100644
    Effect.gen(function* () {
      const { guestShares, credential: replaced } = yield* shareThread;
 diff --git a/apps/server/src/guest/GuestShareService.ts b/apps/server/src/guest/GuestShareService.ts
-index f538f748e4..7266aa2304 100644
+index 72702466..1a233877 100644
 --- a/apps/server/src/guest/GuestShareService.ts
 +++ b/apps/server/src/guest/GuestShareService.ts
 @@ -9,6 +9,7 @@ import {
@@ -228,7 +232,7 @@ index f538f748e4..7266aa2304 100644
    type GuestRedeemRequest,
    type GuestStreamEvent,
    type GuestSubmitRequest,
-@@ -62,6 +63,7 @@ import * as DocumentText from "../provider/DocumentText.ts";
+@@ -61,6 +62,7 @@ import * as DocumentText from "../provider/DocumentText.ts";
  import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
  import * as ServerSettings from "../serverSettings.ts";
  import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
@@ -236,7 +240,7 @@ index f538f748e4..7266aa2304 100644
  import { guestShareView, guestThreadModel } from "./guestView.ts";
  import {
    classifyGuestUploads,
-@@ -100,6 +102,7 @@ const GUEST_ACCESS_MESSAGES = {
+@@ -99,6 +101,7 @@ const GUEST_ACCESS_MESSAGES = {
    ...GUEST_FAILURE,
    invalid: "This guest link is not valid.",
    stale_page: "This page is for an older guest link. Reload it to continue.",
@@ -244,7 +248,7 @@ index f538f748e4..7266aa2304 100644
    unavailable: "This item is not available.",
    rejected: "The owner's server rejected this request.",
    empty: "Write a message or attach a file.",
-@@ -119,6 +122,7 @@ export class GuestShareAccessError extends Schema.TaggedError<GuestShareAccessEr
+@@ -118,6 +121,7 @@ export class GuestShareAccessError extends Schema.TaggedError<GuestShareAccessEr
        "used",
        "busy",
        "stale_page",
@@ -252,7 +256,7 @@ index f538f748e4..7266aa2304 100644
        "unavailable",
        "rejected",
        "empty",
-@@ -176,6 +180,11 @@ export class GuestShareService extends Context.Service<
+@@ -175,6 +179,11 @@ export class GuestShareService extends Context.Service<
        request: GuestSubmitRequest,
        uploads: ReadonlyArray<GuestUpload>,
      ) => Effect.Effect<void, GuestShareAccessError>;
@@ -264,7 +268,7 @@ index f538f748e4..7266aa2304 100644
      readonly stream: (
        session: string,
      ) => Effect.Effect<Stream.Stream<GuestStreamEvent>, GuestShareAccessError>;
-@@ -555,6 +564,56 @@ const make = Effect.gen(function* () {
+@@ -564,6 +573,56 @@ const make = Effect.gen(function* () {
      });
    });
  
@@ -318,10 +322,10 @@ index f538f748e4..7266aa2304 100644
 +    yield* analytics.record("feature.used", { feature: "guest_answer.submit" });
 +  });
 +
-   /** Completes once the session no longer opens its share, so open reads end with it. */
-   const untilRevoked = (session: string) =>
-     authorize(session, "session").pipe(
-@@ -846,6 +905,7 @@ const make = Effect.gen(function* () {
+   const endsShareFor = (shareId: GuestShareId) => (event: OrchestrationV2DomainEvent) => {
+     if (event.type === "thread.archived" || event.type === "thread.deleted") return true;
+     const updated = threadOf(event);
+@@ -879,6 +938,7 @@ const make = Effect.gen(function* () {
      redeem,
      check,
      submit,
@@ -331,7 +335,7 @@ index f538f748e4..7266aa2304 100644
      item,
 diff --git a/apps/server/src/guest/guestAnswers.test.ts b/apps/server/src/guest/guestAnswers.test.ts
 new file mode 100644
-index 0000000000..74f4178c1a
+index 00000000..74f4178c
 --- /dev/null
 +++ b/apps/server/src/guest/guestAnswers.test.ts
 @@ -0,0 +1,71 @@
@@ -408,7 +412,7 @@ index 0000000000..74f4178c1a
 +});
 diff --git a/apps/server/src/guest/guestAnswers.ts b/apps/server/src/guest/guestAnswers.ts
 new file mode 100644
-index 0000000000..751c6c3382
+index 00000000..751c6c33
 --- /dev/null
 +++ b/apps/server/src/guest/guestAnswers.ts
 @@ -0,0 +1,49 @@
@@ -462,7 +466,7 @@ index 0000000000..751c6c3382
 +  return true;
 +}
 diff --git a/apps/server/src/guest/http.ts b/apps/server/src/guest/http.ts
-index 008666369e..7d27bcf3c6 100644
+index 9a0aaaf9..420ec65e 100644
 --- a/apps/server/src/guest/http.ts
 +++ b/apps/server/src/guest/http.ts
 @@ -1,4 +1,5 @@
@@ -479,7 +483,7 @@ index 008666369e..7d27bcf3c6 100644
    GuestRedeemRequest,
    GuestStreamEvent,
    GuestSubmitRequest,
-@@ -46,6 +48,7 @@ const FILE_HEADERS = {
+@@ -44,6 +46,7 @@ const FILE_HEADERS = {
  
  const decodeRedeem = Schema.decodeUnknownEffect(GuestRedeemRequest);
  const decodeSubmit = Schema.decodeUnknownEffect(GuestSubmitRequest);
@@ -487,7 +491,7 @@ index 008666369e..7d27bcf3c6 100644
  // The owner's thread types hold DateTime values; the JSON codec writes them as strings.
  const encodeStreamEvent = Schema.encodeEffect(
    Schema.fromJsonString(Schema.toCodecJson(GuestStreamEvent)),
-@@ -233,6 +236,23 @@ const submitRoute = HttpRouter.add(
+@@ -201,6 +204,23 @@ const submitRoute = HttpRouter.add(
    ),
  );
  
@@ -511,7 +515,7 @@ index 008666369e..7d27bcf3c6 100644
  const streamRoute = HttpRouter.add(
    "GET",
    `${GUEST_ROUTE_PREFIX}/stream`,
-@@ -389,6 +409,7 @@ export const layer = Layer.mergeAll(
+@@ -357,6 +377,7 @@ export const layer = Layer.mergeAll(
    redeemRoute,
    sessionRoute,
    submitRoute,
@@ -520,32 +524,34 @@ index 008666369e..7d27bcf3c6 100644
    renderRoute,
    itemRoute,
 diff --git a/apps/web/src/components/chat/GuestShareControls.tsx b/apps/web/src/components/chat/GuestShareControls.tsx
-index 6a27e37e1e..26825f09a3 100644
+index 7e3d3ec3..9b453a5a 100644
 --- a/apps/web/src/components/chat/GuestShareControls.tsx
 +++ b/apps/web/src/components/chat/GuestShareControls.tsx
 @@ -150,7 +150,8 @@ function GuestShareDialog({
              </T>{" "}
              {autoApprove
-               ? gt("Their messages go straight to the agent.")
--              : gt("Each message they send waits for you.")}
-+              : gt("Each message they send waits for you.")}{" "}
-+            {gt("They can answer the agent's questions directly.")}
+               ? gt`Their messages go straight to the agent.`
+-              : gt`Each message they send waits for you.`}
++              : gt`Each message they send waits for you.`}{" "}
++            {gt`They can answer the agent's questions directly.`}
            </DialogDescription>
          </DialogHeader>
          <DialogPanel>
 diff --git a/apps/web/src/components/guest/GuestPage.browser.test.tsx b/apps/web/src/components/guest/GuestPage.browser.test.tsx
-index 6abab1cb01..5c13fbfbb1 100644
+index a1a64c8d..8404f5f0 100644
 --- a/apps/web/src/components/guest/GuestPage.browser.test.tsx
 +++ b/apps/web/src/components/guest/GuestPage.browser.test.tsx
-@@ -3,14 +3,19 @@ import {
-   GUEST_COMMAND_OUTPUT_ROUTE,
-   GUEST_RENDER_ROUTE,
-   GuestMessageId,
+@@ -1,16 +1,21 @@
+ import {
 +  GUEST_ANSWER_ROUTE,
+   GUEST_COMMAND_OUTPUT_ROUTE,
+   GUEST_HISTORY_ROUTE,
+   GUEST_RENDER_ROUTE,
    GuestShareId,
    GuestStreamEvent,
    MessageId,
 +  NodeId,
+   OrchestrationV2ThreadHistoryPage,
    ProviderDriverKind,
 +  ProviderSessionId,
    RunId,
@@ -557,15 +563,15 @@ index 6abab1cb01..5c13fbfbb1 100644
    type OrchestrationV2TurnItem,
  } from "@t3tools/contracts";
  import * as DateTime from "effect/DateTime";
-@@ -119,6 +124,7 @@ const view: GuestShareView = {
- const opening = (
+@@ -123,6 +128,7 @@ const opening = (
    runs: ReadonlyArray<OrchestrationV2Run>,
    turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+   historyCursor?: string,
 +  runtimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest> = [],
  ): ReadonlyArray<GuestStreamEvent> => [
    { type: "view", view },
    {
-@@ -130,6 +136,7 @@ const opening = (
+@@ -135,6 +141,7 @@ const opening = (
          ...fixture,
          runs,
          turnItems,
@@ -573,7 +579,7 @@ index 6abab1cb01..5c13fbfbb1 100644
          visibleTurnItems: turnItems.map((item, position) => ({
            position,
            visibility: "local",
-@@ -249,6 +256,88 @@ describe("GuestPage", () => {
+@@ -223,6 +230,88 @@ describe("GuestPage", () => {
      await expect.element(screen.getByLabelText("Model: GPT-5.4")).toBeVisible();
    });
  
@@ -631,7 +637,7 @@ index 6abab1cb01..5c13fbfbb1 100644
 +      .spyOn(window, "EventSource")
 +      .mockImplementation(
 +        fakeEventSource(
-+          opening([run("run-1", 1, "running")], [questionItem], [request]),
++          opening([run("run-1", 1, "running")], [questionItem], undefined, [request]),
 +        ) as never,
 +      );
 +    await using screen = await render(<GuestPage />);
@@ -663,7 +669,7 @@ index 6abab1cb01..5c13fbfbb1 100644
      using _page = visit(`/guest?share=${SHARE_ID}`);
      using fetchSpy = vi
 diff --git a/apps/web/src/components/guest/GuestPage.tsx b/apps/web/src/components/guest/GuestPage.tsx
-index 9cc69049..829888dc 100644
+index b2535bcd..258f48ab 100644
 --- a/apps/web/src/components/guest/GuestPage.tsx
 +++ b/apps/web/src/components/guest/GuestPage.tsx
 @@ -5,7 +5,6 @@ import {
@@ -674,11 +680,15 @@ index 9cc69049..829888dc 100644
    type GuestShareView,
    type GuestThreadModel,
    OrchestrationV2ThreadHistoryPage,
-@@ -16,9 +15,11 @@ import {
+@@ -16,6 +15,7 @@ import {
  import * as Option from "effect/Option";
  import * as Schema from "effect/Schema";
  import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 +import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
+ import {
+   EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+   nextEarlierHistoryContinuationBudget,
+@@ -24,6 +24,7 @@ import { useFormattingLocale } from "~/i18n/I18nProvider";
  import { ArrowUpIcon, PaperclipIcon, XIcon } from "lucide-react";
  import {
    useEffect,
@@ -686,7 +696,7 @@ index 9cc69049..829888dc 100644
    useReducer,
    useRef,
    useState,
-@@ -35,6 +36,7 @@ import { useNowMinute } from "~/hooks/useNowMinute";
+@@ -40,6 +41,7 @@ import { useNowMinute } from "~/hooks/useNowMinute";
  import { useStableCallback } from "~/hooks/useStableCallback";
  import { useTheme } from "~/hooks/useTheme";
  import { cn } from "~/lib/utils";
@@ -694,7 +704,7 @@ index 9cc69049..829888dc 100644
  import { ComposerControl, ComposerControlIcon } from "../chat/ComposerControl";
  import type { ExpandedImagePreview } from "../chat/ExpandedImagePreview";
  import { GuestMessageAttachments } from "../chat/GuestMessageAttachments";
-@@ -47,6 +49,8 @@ import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
+@@ -52,6 +54,8 @@ import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
  import { getDisplayModelName, getTriggerDisplayModelName } from "../chat/providerIconUtils";
  import type { TimelineRow } from "../chat/timelineRowContext";
  import { GuestHtmlRender } from "./GuestHtmlRender";
@@ -703,7 +713,7 @@ index 9cc69049..829888dc 100644
  import { Button } from "../ui/button";
  import { Input } from "../ui/input";
  import {
-@@ -124,7 +128,6 @@ function takeGuestEntry(): GuestEntry {
+@@ -129,7 +133,6 @@ function takeGuestEntry(): GuestEntry {
    return capturedEntry;
  }
  
@@ -711,7 +721,7 @@ index 9cc69049..829888dc 100644
  const decodeHistoryPage = Schema.decodeUnknownOption(
    Schema.toCodecJson(OrchestrationV2ThreadHistoryPage),
  );
-@@ -152,33 +155,6 @@ async function fetchGuestHistoryPage(
+@@ -157,33 +160,6 @@ async function fetchGuestHistoryPage(
    }
  }
  
@@ -742,10 +752,10 @@ index 9cc69049..829888dc 100644
 -  }
 -}
 -
- const STATUS_LABEL: Record<ThreadGuestMessageStatus, string> = {
+ const STATUS_LABEL: Record<ThreadGuestMessageStatus, string | Msg> = {
    pending: msg("Waiting for approval"),
-   sent: msg("Sent", { $context: "message status" }),
-@@ -420,6 +396,17 @@ function GuestThread({
+   sent: msg({ context: "message status" })`Sent`,
+@@ -454,6 +430,17 @@ function GuestThread({
      openInNewTab(guestAttachmentUrl(shareId, file.id)),
    );
    const hostImageUrl = useStableCallback((path: string) => guestMediaUrl(shareId, path));
@@ -763,7 +773,7 @@ index 9cc69049..829888dc 100644
    const renderHtmlRender = useStableCallback(
      (row: Extract<TimelineRow, { kind: "html-render" }>) => (
        <GuestHtmlRender itemId={row.id} reference={row.htmlRender} shareId={shareId} />
-@@ -457,6 +444,16 @@ function GuestThread({
+@@ -491,6 +478,16 @@ function GuestThread({
          >
            {({ scrollToEnd }) => (
              <div className={cn(LANE, "shrink-0 pb-4")}>
@@ -782,7 +792,7 @@ index 9cc69049..829888dc 100644
            )}
 diff --git a/apps/web/src/components/guest/GuestQuestionCard.tsx b/apps/web/src/components/guest/GuestQuestionCard.tsx
 new file mode 100644
-index 0000000000..1940c85f2f
+index 00000000..1940c85f
 --- /dev/null
 +++ b/apps/web/src/components/guest/GuestQuestionCard.tsx
 @@ -0,0 +1,246 @@
@@ -892,7 +902,7 @@ index 0000000000..1940c85f2f
 +
 +  return (
 +    <section
-+      aria-label={gt("Ask a question")}
++      aria-label={gt`Ask a question`}
 +      aria-busy={sending}
 +      dir={questionDirection}
 +      className="mb-2 flex flex-col gap-2 rounded-2xl border border-border bg-card px-4 py-3 shadow-composer dark:shadow-composer-dark"
@@ -988,8 +998,8 @@ index 0000000000..1940c85f2f
 +      </div>
 +      {question.allowCustomAnswer === false ? null : (
 +        <textarea
-+          aria-label={gt("Type your answer")}
-+          placeholder={gt("Type your answer")}
++          aria-label={gt`Type your answer`}
++          placeholder={gt`Type your answer`}
 +          rows={1}
 +          maxLength={GUEST_MESSAGE_MAX_LENGTH}
 +          value={progress.customAnswer}
@@ -1021,7 +1031,7 @@ index 0000000000..1940c85f2f
 +        </Button>
 +        {answered ? (
 +          <p className="text-xs text-muted-foreground">
-+            {m(msg("Sent", { $context: "message status" }))}
++            {m(msg({ context: "message status" })`Sent`)}
 +          </p>
 +        ) : error === null ? null : (
 +          <p role="alert" className="min-w-0 flex-1 text-xs text-destructive">
@@ -1034,7 +1044,7 @@ index 0000000000..1940c85f2f
 +}
 diff --git a/apps/web/src/components/guest/guestRequests.ts b/apps/web/src/components/guest/guestRequests.ts
 new file mode 100644
-index 0000000000..1ef80d30e9
+index 00000000..1ef80d30
 --- /dev/null
 +++ b/apps/web/src/components/guest/guestRequests.ts
 @@ -0,0 +1,37 @@
@@ -1076,127 +1086,127 @@ index 0000000000..1ef80d30e9
 +  }
 +}
 diff --git a/apps/web/src/i18n/translations/de.json b/apps/web/src/i18n/translations/de.json
-index 5439ee3968..8061c8a3be 100644
+index 58c91bc7..413b2097 100644
 --- a/apps/web/src/i18n/translations/de.json
 +++ b/apps/web/src/i18n/translations/de.json
-@@ -3521,6 +3521,7 @@
-   "262955d6eb632f9b": "Die Zwischenablage-API ist beim Kopieren des Gast-Links nicht verfügbar.",
-   "f1a4f2b04cdbb4ef": "Der Gast-Link konnte nicht in die Zwischenablage kopiert werden.",
-   "cf3490a604e44d31": "Gastlink konnte nicht erstellt werden.",
+@@ -9779,6 +9779,7 @@
+   "63f75ec36920cae5": "Die Zwischenablage-API ist beim Kopieren des Gast-Links nicht verfügbar.",
+   "c7ba48a2a49be332": "Der Gast-Link konnte nicht in die Zwischenablage kopiert werden.",
+   "8d28dd7db37deb81": "Gastlink konnte nicht erstellt werden.",
 +  "3c081b8593dc46eb": "They can answer the agent's questions directly.",
-   "0c7f0973f205c143": "Gastlink",
-   "d26395a743d1d094": "Kopieren",
-   "f1ad2149da98d87b": "Ein neuer Link beendet den aktuellen.",
+   "f6c27c57a1184b52": "Gastlink",
+   "f6d06308dde2a062": "Kopieren",
+   "738d62a1279097dd": "Ein neuer Link beendet den aktuellen.",
 diff --git a/apps/web/src/i18n/translations/en.json b/apps/web/src/i18n/translations/en.json
-index c378e66342..7782b0043d 100644
+index 12e2c073..32294f2d 100644
 --- a/apps/web/src/i18n/translations/en.json
 +++ b/apps/web/src/i18n/translations/en.json
-@@ -3520,6 +3520,7 @@
-   "262955d6eb632f9b": "Clipboard API is unavailable while copying guest link.",
-   "f1a4f2b04cdbb4ef": "Failed to copy guest link to the clipboard.",
-   "cf3490a604e44d31": "Could not create a guest link.",
+@@ -9529,6 +9529,7 @@
+   "63f75ec36920cae5": "Clipboard API is unavailable while copying guest link.",
+   "c7ba48a2a49be332": "Failed to copy guest link to the clipboard.",
+   "8d28dd7db37deb81": "Could not create a guest link.",
 +  "3c081b8593dc46eb": "They can answer the agent's questions directly.",
-   "0c7f0973f205c143": "Guest link",
-   "d26395a743d1d094": "Copy",
-   "f1ad2149da98d87b": "A new link ends the current one.",
+   "f6c27c57a1184b52": "Guest link",
+   "f6d06308dde2a062": "Copy",
+   "738d62a1279097dd": "A new link ends the current one.",
 diff --git a/apps/web/src/i18n/translations/es.json b/apps/web/src/i18n/translations/es.json
-index 1538850527..8986030c7f 100644
+index 1d060b06..993cc8d5 100644
 --- a/apps/web/src/i18n/translations/es.json
 +++ b/apps/web/src/i18n/translations/es.json
-@@ -3520,6 +3520,7 @@
-   "262955d6eb632f9b": "La API del portapapeles no está disponible al copiar el enlace de invitado.",
-   "f1a4f2b04cdbb4ef": "No se pudo copiar el enlace de invitado al portapapeles.",
-   "cf3490a604e44d31": "No se pudo crear un enlace de invitado.",
+@@ -9684,6 +9684,7 @@
+   "63f75ec36920cae5": "La API del portapapeles no está disponible al copiar el enlace de invitado.",
+   "c7ba48a2a49be332": "No se pudo copiar el enlace de invitado al portapapeles.",
+   "8d28dd7db37deb81": "No se pudo crear un enlace de invitado.",
 +  "3c081b8593dc46eb": "They can answer the agent's questions directly.",
-   "0c7f0973f205c143": "Enlace de invitado",
-   "d26395a743d1d094": "Copiar",
-   "f1ad2149da98d87b": "Un enlace nuevo invalida el actual.",
+   "f6c27c57a1184b52": "Enlace de invitado",
+   "f6d06308dde2a062": "Copiar",
+   "738d62a1279097dd": "Un enlace nuevo invalida el actual.",
 diff --git a/apps/web/src/i18n/translations/fr.json b/apps/web/src/i18n/translations/fr.json
-index b9166940cc..beeb51cc45 100644
+index ca5e5b43..696f3dd7 100644
 --- a/apps/web/src/i18n/translations/fr.json
 +++ b/apps/web/src/i18n/translations/fr.json
-@@ -3520,6 +3520,7 @@
-   "262955d6eb632f9b": "L’API Presse-papiers n’est pas disponible pour copier le lien invité.",
-   "f1a4f2b04cdbb4ef": "Impossible de copier le lien invité dans le presse-papiers.",
-   "cf3490a604e44d31": "Impossible de créer un lien invité.",
+@@ -9754,6 +9754,7 @@
+   "63f75ec36920cae5": "L’API Presse-papiers n’est pas disponible pour copier le lien invité.",
+   "c7ba48a2a49be332": "Impossible de copier le lien invité dans le presse-papiers.",
+   "8d28dd7db37deb81": "Impossible de créer un lien invité.",
 +  "3c081b8593dc46eb": "They can answer the agent's questions directly.",
-   "0c7f0973f205c143": "Lien invité",
-   "d26395a743d1d094": "Copier",
-   "f1ad2149da98d87b": "Un nouveau lien remplace le lien actuel.",
+   "f6c27c57a1184b52": "Lien invité",
+   "f6d06308dde2a062": "Copier",
+   "738d62a1279097dd": "Un nouveau lien remplace le lien actuel.",
 diff --git a/apps/web/src/i18n/translations/ja.json b/apps/web/src/i18n/translations/ja.json
-index da6a34749d..94bc0ac833 100644
+index 4cf5d077..6610a25c 100644
 --- a/apps/web/src/i18n/translations/ja.json
 +++ b/apps/web/src/i18n/translations/ja.json
-@@ -3516,6 +3516,7 @@
-   "262955d6eb632f9b": "ゲストリンクをコピーする際にクリップボード API を利用できませんでした。",
-   "f1a4f2b04cdbb4ef": "ゲストリンクをクリップボードにコピーできませんでした。",
-   "cf3490a604e44d31": "ゲストリンクを作成できませんでした。",
+@@ -9196,6 +9196,7 @@
+   "63f75ec36920cae5": "ゲストリンクをコピーする際にクリップボード API を利用できませんでした。",
+   "c7ba48a2a49be332": "ゲストリンクをクリップボードにコピーできませんでした。",
+   "8d28dd7db37deb81": "ゲストリンクを作成できませんでした。",
 +  "3c081b8593dc46eb": "They can answer the agent's questions directly.",
-   "0c7f0973f205c143": "ゲストリンク",
-   "d26395a743d1d094": "コピー",
-   "f1ad2149da98d87b": "新しいリンクを作成すると現在のリンクは無効になります。",
+   "f6c27c57a1184b52": "ゲストリンク",
+   "f6d06308dde2a062": "コピー",
+   "738d62a1279097dd": "新しいリンクを作成すると現在のリンクは無効になります。",
 diff --git a/apps/web/src/i18n/translations/ko.json b/apps/web/src/i18n/translations/ko.json
-index f38e81a9b9..fad8af999e 100644
+index 071403eb..4834db20 100644
 --- a/apps/web/src/i18n/translations/ko.json
 +++ b/apps/web/src/i18n/translations/ko.json
-@@ -3516,6 +3516,7 @@
-   "262955d6eb632f9b": "게스트 링크를 복사하는 중 클립보드 API를 사용할 수 없습니다.",
-   "f1a4f2b04cdbb4ef": "게스트 링크를 클립보드에 복사하지 못했습니다.",
-   "cf3490a604e44d31": "게스트 링크를 만들 수 없습니다.",
+@@ -9090,6 +9090,7 @@
+   "63f75ec36920cae5": "게스트 링크를 복사하는 중 클립보드 API를 사용할 수 없습니다.",
+   "c7ba48a2a49be332": "게스트 링크를 클립보드에 복사하지 못했습니다.",
+   "8d28dd7db37deb81": "게스트 링크를 만들 수 없습니다.",
 +  "3c081b8593dc46eb": "They can answer the agent's questions directly.",
-   "0c7f0973f205c143": "게스트 링크",
-   "d26395a743d1d094": "복사",
-   "f1ad2149da98d87b": "새 링크를 만들면 현재 링크가 종료됩니다.",
+   "f6c27c57a1184b52": "게스트 링크",
+   "f6d06308dde2a062": "복사",
+   "738d62a1279097dd": "새 링크를 만들면 현재 링크가 종료됩니다.",
 diff --git a/apps/web/src/i18n/translations/pt-BR.json b/apps/web/src/i18n/translations/pt-BR.json
-index 24ce6764ab..b76a28ade3 100644
+index fb7e1360..d736aee5 100644
 --- a/apps/web/src/i18n/translations/pt-BR.json
 +++ b/apps/web/src/i18n/translations/pt-BR.json
-@@ -3520,6 +3520,7 @@
-   "262955d6eb632f9b": "A API da área de transferência não está disponível ao copiar o link de convidado.",
-   "f1a4f2b04cdbb4ef": "Falha ao copiar o link de convidado para a área de transferência.",
-   "cf3490a604e44d31": "Não foi possível criar um link de convidado.",
+@@ -9724,6 +9724,7 @@
+   "63f75ec36920cae5": "A API da área de transferência não está disponível ao copiar o link de convidado.",
+   "c7ba48a2a49be332": "Falha ao copiar o link de convidado para a área de transferência.",
+   "8d28dd7db37deb81": "Não foi possível criar um link de convidado.",
 +  "3c081b8593dc46eb": "They can answer the agent's questions directly.",
-   "0c7f0973f205c143": "Link de convidado",
-   "d26395a743d1d094": "Copiar",
-   "f1ad2149da98d87b": "Um novo link encerra o atual.",
+   "f6c27c57a1184b52": "Link de convidado",
+   "f6d06308dde2a062": "Copiar",
+   "738d62a1279097dd": "Um novo link encerra o atual.",
 diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
-index a5f0c249e2..8a6c79c8b0 100644
+index d882e1e7..f0d85b96 100644
 --- a/apps/web/src/i18n/translations/ru.json
 +++ b/apps/web/src/i18n/translations/ru.json
-@@ -3520,6 +3520,7 @@
-   "262955d6eb632f9b": "API буфера обмена недоступен при копировании гостевой ссылки.",
-   "f1a4f2b04cdbb4ef": "Не удалось скопировать гостевую ссылку в буфер обмена.",
-   "cf3490a604e44d31": "Не удалось создать гостевую ссылку.",
+@@ -10576,6 +10576,7 @@
+   "63f75ec36920cae5": "API буфера обмена недоступен при копировании гостевой ссылки.",
+   "c7ba48a2a49be332": "Не удалось скопировать гостевую ссылку в буфер обмена.",
+   "8d28dd7db37deb81": "Не удалось создать гостевую ссылку.",
 +  "3c081b8593dc46eb": "They can answer the agent's questions directly.",
-   "0c7f0973f205c143": "Гостевая ссылка",
-   "d26395a743d1d094": "Копировать",
-   "f1ad2149da98d87b": "Новая ссылка отменяет текущую.",
+   "f6c27c57a1184b52": "Гостевая ссылка",
+   "f6d06308dde2a062": "Копировать",
+   "738d62a1279097dd": "Новая ссылка отменяет текущую.",
 diff --git a/apps/web/src/i18n/translations/sv.json b/apps/web/src/i18n/translations/sv.json
-index 353df28a8a..cfd196c98f 100644
+index 7d2ac8c3..96f32e7b 100644
 --- a/apps/web/src/i18n/translations/sv.json
 +++ b/apps/web/src/i18n/translations/sv.json
-@@ -3520,6 +3520,7 @@
-   "262955d6eb632f9b": "Urklipps-API:t är inte tillgängligt vid kopiering av gästlänken.",
-   "f1a4f2b04cdbb4ef": "Kunde inte kopiera gästlänken till urklipp.",
-   "cf3490a604e44d31": "Kunde inte skapa en gästlänk.",
+@@ -9640,6 +9640,7 @@
+   "63f75ec36920cae5": "Urklipps-API:t är inte tillgängligt vid kopiering av gästlänken.",
+   "c7ba48a2a49be332": "Kunde inte kopiera gästlänken till urklipp.",
+   "8d28dd7db37deb81": "Kunde inte skapa en gästlänk.",
 +  "3c081b8593dc46eb": "They can answer the agent's questions directly.",
-   "0c7f0973f205c143": "Gästlänk",
-   "d26395a743d1d094": "Kopiera",
-   "f1ad2149da98d87b": "En ny länk avslutar den nuvarande.",
+   "f6c27c57a1184b52": "Gästlänk",
+   "f6d06308dde2a062": "Kopiera",
+   "738d62a1279097dd": "En ny länk avslutar den nuvarande.",
 diff --git a/apps/web/src/i18n/translations/zh.json b/apps/web/src/i18n/translations/zh.json
-index 4acdfc14e2..42f1c573a8 100644
+index 26a6a41b..3eb018c2 100644
 --- a/apps/web/src/i18n/translations/zh.json
 +++ b/apps/web/src/i18n/translations/zh.json
-@@ -3525,6 +3525,7 @@
-   "262955d6eb632f9b": "复制访客链接时剪贴板 API 不可用。",
-   "f1a4f2b04cdbb4ef": "无法将访客链接复制到剪贴板。",
-   "cf3490a604e44d31": "无法创建访客链接。",
+@@ -8870,6 +8870,7 @@
+   "63f75ec36920cae5": "复制访客链接时剪贴板 API 不可用。",
+   "c7ba48a2a49be332": "无法将访客链接复制到剪贴板。",
+   "8d28dd7db37deb81": "无法创建访客链接。",
 +  "3c081b8593dc46eb": "They can answer the agent's questions directly.",
-   "0c7f0973f205c143": "访客链接",
-   "d26395a743d1d094": "复制",
-   "f1ad2149da98d87b": "新链接会让当前链接失效。",
+   "f6c27c57a1184b52": "访客链接",
+   "f6d06308dde2a062": "复制",
+   "738d62a1279097dd": "新链接会让当前链接失效。",
 diff --git a/packages/contracts/src/guestShare.ts b/packages/contracts/src/guestShare.ts
-index 5d42ec450c..b8bdf23600 100644
+index 5d42ec45..b8bdf236 100644
 --- a/packages/contracts/src/guestShare.ts
 +++ b/packages/contracts/src/guestShare.ts
 @@ -5,6 +5,7 @@ import {

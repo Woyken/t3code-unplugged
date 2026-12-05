@@ -508,8 +508,8 @@ index e055e80d..6a27e37e 100644
 +              reasoning.
 +            </T>{" "}
 +            {autoApprove
-+              ? gt("Their messages go straight to the agent.")
-+              : gt("Each message they send waits for you.")}
++              ? gt`Their messages go straight to the agent.`
++              : gt`Each message they send waits for you.`}
            </DialogDescription>
          </DialogHeader>
          <DialogPanel>
@@ -528,15 +528,15 @@ index e055e80d..6a27e37e 100644
 +            <Switch
 +              checked={autoApprove}
 +              disabled={shareExpired || (activeShare === null ? !canCreate : !canOperate)}
-+              aria-label={gt("Send guest messages without approval")}
++              aria-label={gt`Send guest messages without approval`}
 +              onCheckedChange={(next) => void toggleAutoApprove(next)}
 +            />
 +          </div>
            {state.status === "created" ? (
              <div className="flex items-center gap-2">
                <Input
-@@ -149,6 +193,14 @@ function GuestShareDialog({
-                 : gt("The link works once and expires in 24 hours.")}
+@@ -193,6 +193,14 @@ function GuestShareDialog({
+                 : gt`The link works once and expires in 24 hours.`}
              </p>
            )}
 +          {state.status === "created" && state.url.startsWith("http://") ? (
