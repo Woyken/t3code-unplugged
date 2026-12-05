@@ -1,8 +1,8 @@
 diff --git a/apps/web/src/components/settings/DiagnosticsSettings.tsx b/apps/web/src/components/settings/DiagnosticsSettings.tsx
-index 878f9e85..f5150753 100644
+index e51c98fe..af866d79 100644
 --- a/apps/web/src/components/settings/DiagnosticsSettings.tsx
 +++ b/apps/web/src/components/settings/DiagnosticsSettings.tsx
-@@ -53,7 +53,6 @@ import { formatCpuTime } from "./ResourceTelemetryDiagnostics.logic";
+@@ -53,7 +53,6 @@ import { formatCpuTime, formatHistoryWindowLabel } from "./ResourceTelemetryDiag
  import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
  import { useAtomCommand } from "../../state/use-atom-command";
  import { useSettingsScope } from "./SettingsScopeContext";
@@ -10,7 +10,7 @@ index 878f9e85..f5150753 100644
  import { SharedTooltipTrigger } from "../ui/shared-tooltip";
  
  const NUMBER_FORMAT = new Intl.NumberFormat();
-@@ -846,18 +845,6 @@ function DiagnosticsSettingsBody() {
+@@ -840,18 +839,6 @@ function DiagnosticsSettingsBody() {
    const isInitialLoading = isPending && data === null;
    const isProcessInitialLoading = isProcessPending && processData === null;
    const isResourceInitialLoading = isResourcePending && resourceData === null;
@@ -29,8 +29,8 @@ index 878f9e85..f5150753 100644
    const signalProcess = async (pid: number, signal: ServerProcessSignal) => {
      const targetEnvironmentId = environmentId;
      const process = processData?.processes.find((entry) => entry.pid === pid);
-@@ -1409,7 +1396,6 @@ function DiagnosticsSettingsBody() {
-           />
+@@ -1382,7 +1369,6 @@ function DiagnosticsSettingsBody() {
+           <EmptyRows label={isInitialLoading ? gt`Loading span names...` : gt`No spans found.`} />
          )}
        </SettingsSection>
 -      {exportFormEnvironmentId === environmentId && <TelemetryExportSettings />}
@@ -38,10 +38,10 @@ index 878f9e85..f5150753 100644
    );
  }
 diff --git a/apps/web/src/components/settings/settingsSearch.ts b/apps/web/src/components/settings/settingsSearch.ts
-index a7629c16..7f3cdcca 100644
+index ea9fd590..f519c22a 100644
 --- a/apps/web/src/components/settings/settingsSearch.ts
 +++ b/apps/web/src/components/settings/settingsSearch.ts
-@@ -1008,14 +1008,6 @@ export const SETTINGS_SEARCH_ITEMS = [
+@@ -1062,14 +1062,6 @@ const SETTINGS_SEARCH_ITEMS = [
      to: "/settings/about",
      searchTerms: [msg("telemetry analytics usage data tracking legal opt out")],
    },
@@ -57,7 +57,7 @@ index a7629c16..7f3cdcca 100644
      id: "diagnostics",
      title: msg("Diagnostics"),
 diff --git a/packages/shared/src/otelEnvironment.ts b/packages/shared/src/otelEnvironment.ts
-index 29267c63..77f1b4ea 100644
+index a28610c9..0606681d 100644
 --- a/packages/shared/src/otelEnvironment.ts
 +++ b/packages/shared/src/otelEnvironment.ts
 @@ -268,7 +268,7 @@ const sdkFlags = {
