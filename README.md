@@ -123,10 +123,13 @@ renamed or removed. Either failure is the signal that the patches need a
 refresh.
 
 `0008-opencode-free-limit-recovery.patch` is a fix not yet upstream. It
-classifies OpenCode's `provider.free-limit` error as a usage limit and forwards
-the `retryAfterMs` delay newer OpenCode servers report, so the existing
-auto-resume setting can schedule the continuation at the real reset time.
-Remove the patch once the fix lands upstream.
+classifies OpenCode's usage limits — the free tier's `provider.free-limit`, the
+Go plan's `provider.go-limit`, and `provider.model-budget-limit` and
+`provider.budget-limit` — as usage limits. It forwards the `retryAfterMs` delay
+newer OpenCode servers report and reads the absolute `resetsAt` those Go and
+budget errors carry, so the existing auto-resume setting can schedule the
+continuation at the real reset time. Remove the patch once the fix lands
+upstream.
 
 `0009-skip-windows-server-compile-cache.patch` keeps the native Windows build
 inside upstream's 80-file packaged-payload limit. Upstream cross-builds Windows
