@@ -3,13 +3,12 @@ name: PR preview cleanup
 # Deletes the preview release when its pull request closes or when the last
 # preview label is removed, so previews never accumulate on the Releases page.
 #
-# `pull_request_target` is used because a fork PR's `closed` event still needs a
-# write token. This workflow only runs `gh release delete` with a tag derived
-# from the PR number; it never checks out or executes pull request code, and the
-# workflow file itself always comes from the default branch.
-
+# `pull_request` is used instead of `pull_request_target`: GitHub blocks
+# `pull_request_target` by default in public repositories, and previews are
+# only built for branches in this repository, where the event's token can still
+# write. The job never checks out or executes pull request code.
 on:
-  pull_request_target:
+  pull_request:
     types: [closed, unlabeled]
 
 permissions:
