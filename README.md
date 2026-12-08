@@ -56,7 +56,8 @@ under System Settings → Privacy & Security → Open Anyway. It is built for Ap
 Silicon only. Automatic updates require a signed macOS app, so the Mac build
 ships no updater feed and updates by downloading the next DMG. The Android APK is
 debug-signed. Windows and Linux CLI installs check this repository's releases for
-updates. Mobile OTA updates are disabled, and the Android app updates manually.
+updates. Mobile OTA updates are disabled; the Android app's About page links to
+the newest release on this repository, where the next APK can be downloaded.
 
 Release notes carry the upstream stable changelog, and the desktop update prompt
 shows those changes on the `latest` channel as well, not just on nightly builds.
