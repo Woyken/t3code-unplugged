@@ -512,6 +512,10 @@ jobs:
       EXPO_NO_DOTENV: "1"
       CI: "1"
       GRADLE_OPTS: "-Xmx6g -Dorg.gradle.daemon=false"
+      # The About page reads this and the launch update check compares it with
+      # the newest GitHub release, so it must be the release version, not the
+      # mobile config's fallback.
+      T3CODE_MOBILE_VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:

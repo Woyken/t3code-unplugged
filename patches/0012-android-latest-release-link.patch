@@ -1,0 +1,155 @@
+diff --git a/apps/mobile/src/App.tsx b/apps/mobile/src/App.tsx
+index 01172459..488aee42 100644
+--- a/apps/mobile/src/App.tsx
++++ b/apps/mobile/src/App.tsx
+@@ -113,6 +113,7 @@ import {
+ import { pruneNewTaskFlowStates } from "./features/threads/new-task-flow-state";
+ import { pruneNewTaskBranchCheckouts } from "./features/threads/NewTaskDraftRouteScreen";
+ import { installAppUpdateChecks } from "./features/updates/app-updates";
++import { installReleaseUpdateNotice } from "./features/updates/releaseUpdateNotice";
+ import { perfProbe } from "./features/development/perf-probe-hooks";
+ 
+ import "../global.css";
+@@ -249,6 +250,7 @@ const appServiceDisposers = [
+   installAgentNotificationNavigation(linkToAppPath),
+   installAppShortcuts(linkToAppPath),
+   installAppUpdateChecks(),
++  installReleaseUpdateNotice(),
+   installShowcaseCapture(rootPathnameFromState),
+ ];
+ disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.hot, () => {
+diff --git a/apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx b/apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx
+index 6cb99a79..c2ce506e 100644
+--- a/apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx
++++ b/apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx
+@@ -5,18 +5,20 @@ import * as Application from "expo-application";
+ import Constants from "expo-constants";
+ import { settlePromise } from "@t3tools/client-runtime/state/runtime";
+ import { useRef, useState } from "react";
+-import { Pressable, View } from "react-native";
++import { Platform, Pressable, View } from "react-native";
+ import { useSafeAreaInsets } from "react-native-safe-area-context";
+ 
+ import { AppText as Text } from "../../components/ui/AppText";
+ import { SymbolView } from "../../components/ui/AppSymbol";
+ import { useDeadlinePassed } from "../../lib/clock";
++import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
+ import {
+   type AppUpdateCheckState,
+   isAppUpdateCheckAvailable,
+   registerHiddenUpdateTap,
+   runAppUpdateCheck,
+ } from "../updates/app-updates";
++import { LATEST_RELEASE_URL } from "../updates/releaseUpdateNotice";
+ import { SettingsRow } from "./components/SettingsRow";
+ import { SettingsSection } from "./components/SettingsSection";
+ import { SettingsScreen } from "./components/SettingsScreen";
+@@ -137,6 +139,14 @@ function AppSettingsSection() {
+         target="SettingsOpenSourceLicenses"
+       />
+       <SettingsRow icon="doc.text" label={gt`Legal`} fullScreenTarget="SettingsLegal" />
++      {Platform.OS === "android" ? (
++        <SettingsRow
++          icon="arrow.down.circle"
++          label={gt`Latest release`}
++          value={gt`GitHub`}
++          onPress={() => void tryOpenExternalUrl(LATEST_RELEASE_URL)}
++        />
++      ) : null}
+       {updateCheckAvailable ? (
+         <Pressable
+           accessibilityLabel={gt`Version ${{ version: versionLabel }}`}
+diff --git a/apps/mobile/src/features/updates/releaseUpdateNotice.ts b/apps/mobile/src/features/updates/releaseUpdateNotice.ts
+new file mode 100644
+index 00000000..6e7d330f
+--- /dev/null
++++ b/apps/mobile/src/features/updates/releaseUpdateNotice.ts
+@@ -0,0 +1,88 @@
++import { CLI_RELEASES_PAGE_URL } from "@t3tools/shared/cliRelease";
++import { compareSemverVersions } from "@t3tools/shared/semver";
++import * as Application from "expo-application";
++import Constants from "expo-constants";
++import { msg } from "gt-react-native";
++import { Platform } from "react-native";
++
++import * as Dialog from "../../components/ui/Dialog";
++import { m } from "../../i18n/messages";
++import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
++
++export const LATEST_RELEASE_URL = `${CLI_RELEASES_PAGE_URL}/latest`;
++
++const RELEASE_CHECK_TIMEOUT_MS = 20_000;
++// Let the splash screen and first navigation settle before covering them.
++const RELEASE_CHECK_DELAY_MS = 2_000;
++const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
++
++async function fetchLatestReleaseVersion(signal: AbortSignal): Promise<string | null> {
++  const response = await fetch(LATEST_RELEASE_URL, {
++    signal,
++    headers: { Accept: "application/json" },
++  });
++  if (!response.ok) return null;
++  const body: unknown = await response.json();
++  if (typeof body !== "object" || body === null) return null;
++  const tagName = (body as { readonly tag_name?: unknown }).tag_name;
++  if (typeof tagName !== "string") return null;
++  const version = tagName.replace(/^v/, "");
++  return SEMVER_PATTERN.test(version) ? version : null;
++}
++
++/**
++ * Prompts on launch when this repository has a newer Android release. The
++ * unplugged APK ships outside any store, so this is its only update prompt;
++ * Download opens the newest release page.
++ */
++export function installReleaseUpdateNotice(): () => void {
++  if (Platform.OS !== "android") return () => {};
++
++  const currentVersion =
++    Constants.expoConfig?.version ?? Application.nativeApplicationVersion ?? "0.0.0";
++  if (!SEMVER_PATTERN.test(currentVersion)) return () => {};
++
++  let disposed = false;
++  const controller = new AbortController();
++  const timeout = setTimeout(() => controller.abort(), RELEASE_CHECK_TIMEOUT_MS);
++
++  const check = async () => {
++    try {
++      const latestVersion = await fetchLatestReleaseVersion(controller.signal);
++      if (
++        disposed ||
++        latestVersion === null ||
++        compareSemverVersions(latestVersion, currentVersion) <= 0
++      ) {
++        return;
++      }
++      Dialog.alert(
++        m(msg`Update available`),
++        m(
++          msg`T3 Code ${{ latest: latestVersion }} is available. You have ${{ current: currentVersion }}.`,
++        ),
++        [
++          { text: m(msg("Later")), style: "cancel" },
++          {
++            text: m(msg("Download")),
++            onPress: () => void tryOpenExternalUrl(LATEST_RELEASE_URL),
++          },
++        ],
++        { cancelable: true },
++      );
++    } catch {
++      // Offline or blocked: the About page link still works.
++    } finally {
++      clearTimeout(timeout);
++    }
++  };
++
++  const timer = setTimeout(() => void check(), RELEASE_CHECK_DELAY_MS);
++
++  return () => {
++    disposed = true;
++    clearTimeout(timer);
++    clearTimeout(timeout);
++    controller.abort();
++  };
++}
