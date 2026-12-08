@@ -53,7 +53,7 @@ index 2ae78f27..161ee838 100644
 -);
 -
 -export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
-+export const makeCli = () =>
++export const makeCli = (_options?: { readonly cloudEnabled?: boolean }) =>
    Command.make("t3", { ...sharedServerCommandFlags }).pipe(
      Command.withDescription(
        "Run T3 Code in this terminal and open it in your browser. To use it from your other devices, run `t3 up`.",

@@ -256,7 +256,7 @@ index 72702466..1a233877 100644
        "unavailable",
        "rejected",
        "empty",
-@@ -175,6 +179,11 @@ export class GuestShareService extends Context.Service<
+@@ -181,4 +181,9 @@ export class GuestShareService extends Context.Service<
        request: GuestSubmitRequest,
        uploads: ReadonlyArray<GuestUpload>,
      ) => Effect.Effect<void, GuestShareAccessError>;
@@ -266,8 +266,6 @@ index 72702466..1a233877 100644
 +      request: GuestAnswerRequest,
 +    ) => Effect.Effect<void, GuestShareAccessError>;
      readonly stream: (
-       session: string,
-     ) => Effect.Effect<Stream.Stream<GuestStreamEvent>, GuestShareAccessError>;
 @@ -564,6 +573,56 @@ const make = Effect.gen(function* () {
      });
    });
