@@ -1,15 +1,15 @@
 diff --git a/apps/web/src/components/settings/DiagnosticsSettings.tsx b/apps/web/src/components/settings/DiagnosticsSettings.tsx
-index e51c98fe..af866d79 100644
+index 094ca870..c0554339 100644
 --- a/apps/web/src/components/settings/DiagnosticsSettings.tsx
 +++ b/apps/web/src/components/settings/DiagnosticsSettings.tsx
-@@ -53,7 +53,6 @@ import { formatCpuTime, formatHistoryWindowLabel } from "./ResourceTelemetryDiag
+@@ -58,7 +58,6 @@ import {
  import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
  import { useAtomCommand } from "../../state/use-atom-command";
  import { useSettingsScope } from "./SettingsScopeContext";
 -import { TelemetryExportSettings } from "./TelemetryExportSettings";
  import { SharedTooltipTrigger } from "../ui/shared-tooltip";
  
- const NUMBER_FORMAT = new Intl.NumberFormat();
+ function RelativeTimeNoWrap(props: { value: DateTime.Utc }) {
 @@ -840,18 +839,6 @@ function DiagnosticsSettingsBody() {
    const isInitialLoading = isPending && data === null;
    const isProcessInitialLoading = isProcessPending && processData === null;
@@ -29,7 +29,7 @@ index e51c98fe..af866d79 100644
    const signalProcess = async (pid: number, signal: ServerProcessSignal) => {
      const targetEnvironmentId = environmentId;
      const process = processData?.processes.find((entry) => entry.pid === pid);
-@@ -1382,7 +1369,6 @@ function DiagnosticsSettingsBody() {
+@@ -1385,7 +1372,6 @@ function DiagnosticsSettingsBody() {
            <EmptyRows label={isInitialLoading ? gt`Loading span names...` : gt`No spans found.`} />
          )}
        </SettingsSection>
@@ -38,12 +38,12 @@ index e51c98fe..af866d79 100644
    );
  }
 diff --git a/apps/web/src/components/settings/settingsSearch.ts b/apps/web/src/components/settings/settingsSearch.ts
-index ea9fd590..f519c22a 100644
+index f0605f10..95c6c9c1 100644
 --- a/apps/web/src/components/settings/settingsSearch.ts
 +++ b/apps/web/src/components/settings/settingsSearch.ts
-@@ -1062,14 +1062,6 @@ const SETTINGS_SEARCH_ITEMS = [
+@@ -1120,14 +1120,6 @@ const SETTINGS_SEARCH_ITEMS = [
      to: "/settings/about",
-     searchTerms: [msg("telemetry analytics usage data tracking legal opt out")],
+     searchTerms: [msg("Legal"), msg("telemetry analytics usage data tracking legal opt out")],
    },
 -  {
 -    id: "telemetry-export",
