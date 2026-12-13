@@ -1,17 +1,17 @@
 diff --git a/apps/server/src/binCli.ts b/apps/server/src/binCli.ts
-index 2ae78f27..161ee838 100644
+index 6d32c7ce..62d7e849 100644
 --- a/apps/server/src/binCli.ts
 +++ b/apps/server/src/binCli.ts
-@@ -5,7 +5,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
- import * as NodeServices from "@effect/platform-node/NodeServices";
- import * as Effect from "effect/Effect";
+@@ -9,7 +9,7 @@ import * as Effect from "effect/Effect";
  import * as Layer from "effect/Layer";
+ import * as References from "effect/References";
+ import * as Runtime from "effect/Runtime";
 -import { Argument, Command } from "effect/cli";
 +import { Command } from "effect/cli";
  import * as CliError from "effect/cli/CliError";
  
  import * as NetService from "@t3tools/shared/Net";
-@@ -16,7 +16,6 @@ import { environmentCommand } from "./cli/environment.ts";
+@@ -20,7 +20,6 @@ import { environmentCommand } from "./cli/environment.ts";
  import { appCommand } from "./cli/app.ts";
  import { browserCommand } from "./cli/browser.ts";
  import { pairCommand } from "./cli/pair.ts";
@@ -19,14 +19,18 @@ index 2ae78f27..161ee838 100644
  import { extendConnectionAttemptTimeout, keepOutboundFetchOnHttp1 } from "./outboundHttp.ts";
  import { sharedServerCommandFlags } from "./cli/config.ts";
  import { projectCommand } from "./cli/project.ts";
-@@ -41,35 +40,11 @@ import { servicePreflightCommand } from "./cli/servicePreflight.ts";
+@@ -45,7 +44,7 @@ import { servicePreflightCommand } from "./cli/servicePreflight.ts";
  import { themeCommand } from "./cli/theme.ts";
  import { traceCommand } from "./cli/trace.ts";
  import { triageCommand } from "./cli/triage.ts";
 -import { connectCommand, statusCommand, upCommand } from "./cli/up.ts";
 +import { statusCommand, upCommand } from "./cli/up.ts";
  
- const layerCliRuntime = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer);
+ const layerCliRuntime = Layer.mergeAll(
+   NodeServices.layer,
+@@ -54,31 +53,7 @@ const layerCliRuntime = Layer.mergeAll(
+   FetchHttpClient.layer,
+ );
  
 -const connectPublicConfigMissingMessage =
 -  "T3 Connect commands are unavailable: this build is missing T3 Connect public configuration.";
@@ -57,7 +61,7 @@ index 2ae78f27..161ee838 100644
    Command.make("t3", { ...sharedServerCommandFlags }).pipe(
      Command.withDescription(
        "Run T3 Code in this terminal and open it in your browser. To use it from your other devices, run `t3 up`.",
-@@ -117,7 +92,6 @@ export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
+@@ -126,7 +101,6 @@ export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
        doctorCommand,
        policyCommand,
        triageCommand,
@@ -66,11 +70,11 @@ index 2ae78f27..161ee838 100644
    );
  
 diff --git a/apps/server/src/cli/connect.test.ts b/apps/server/src/cli/connect.test.ts
-index c45b728e..6693d214 100644
+index cfeb7262..6693d214 100644
 --- a/apps/server/src/cli/connect.test.ts
 +++ b/apps/server/src/cli/connect.test.ts
-@@ -1,31 +1,8 @@
--// @effect-diagnostics nodeBuiltinImport:off - CLI integration exercises the Node HTTP boundary.
+@@ -1,32 +1,8 @@
+-// oxlint-disable effecttsgo/node-builtin-import -- CLI integration exercises the Node HTTP boundary.
 -import * as NodeHttp from "node:http";
 -
 -import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -83,6 +87,7 @@ index c45b728e..6693d214 100644
  import * as Effect from "effect/Effect";
 -import * as FileSystem from "effect/FileSystem";
 -import * as Layer from "effect/Layer";
+-import * as FetchHttpClient from "effect/http/FetchHttpClient";
  import * as Option from "effect/Option";
 -import * as TestConsole from "effect/testing/TestConsole";
 -import { Command } from "effect/cli";
@@ -101,7 +106,7 @@ index c45b728e..6693d214 100644
  import { acquireRelayClientForLink } from "./connect.ts";
  
  const managedExecutable = {
-@@ -63,139 +40,3 @@ it.effect("does not install the relay client when the user declines the managed
+@@ -64,140 +40,3 @@ it.effect("does not install the relay client when the user declines the managed
      assert.equal(installCalls, 0);
    }),
  );
@@ -199,6 +204,7 @@ index c45b728e..6693d214 100644
 -          Layer.mergeAll(
 -            ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
 -            Layer.fresh(TestConsole.layer),
+-            FetchHttpClient.layer,
 -          ),
 -        ),
 -      );
@@ -242,7 +248,7 @@ index c45b728e..6693d214 100644
 -  },
 -);
 diff --git a/apps/server/src/cloud/config.ts b/apps/server/src/cloud/config.ts
-index 5dac9e2d..0e4de119 100644
+index 6fc81ed7..8c81a782 100644
 --- a/apps/server/src/cloud/config.ts
 +++ b/apps/server/src/cloud/config.ts
 @@ -7,6 +7,7 @@ import * as Option from "effect/Option";
@@ -253,7 +259,7 @@ index 5dac9e2d..0e4de119 100644
  
  export const CLOUD_MINT_PUBLIC_KEY = "cloud-mint-ed25519-public-key";
  export const CLOUD_ENDPOINT_RUNTIME_CONFIG = "cloud-endpoint-runtime-config";
-@@ -52,6 +53,9 @@ export const readAgentActivityPublishingActive: (
+@@ -53,6 +54,9 @@ export const readAgentActivityPublishingActive: (
    secrets: ServerSecretStore.ServerSecretStore["Service"],
  ) => Effect.Effect<boolean> = Effect.fn("config.readAgentActivityPublishingActive")(
    function* (secrets: ServerSecretStore.ServerSecretStore["Service"]) {
@@ -360,10 +366,10 @@ index ba1c326d..8b72d4cf 100644
        yield* tracesTo({
          schemaVersion: 1,
 diff --git a/apps/server/src/relay/AgentAwarenessRelay.ts b/apps/server/src/relay/AgentAwarenessRelay.ts
-index 95b68bf0..4f59d694 100644
+index a16b9d99..0596e98d 100644
 --- a/apps/server/src/relay/AgentAwarenessRelay.ts
 +++ b/apps/server/src/relay/AgentAwarenessRelay.ts
-@@ -49,6 +49,7 @@ import {
+@@ -51,6 +51,7 @@ import {
    RELAY_URL_SECRET,
  } from "../cloud/config.ts";
  import { EnvironmentSigningKey } from "../cloud/environmentKeys.ts";
@@ -371,17 +377,17 @@ index 95b68bf0..4f59d694 100644
  import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
  import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
  import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
-@@ -451,6 +452,9 @@ export const make = Effect.gen(function* () {
+@@ -483,6 +484,9 @@ export const make = Effect.gen(function* () {
        );
  
    const readRelayConfig = Effect.gen(function* () {
 +    // Unplugged build: never publish to a T3 Connect relay, even when an old
 +    // link's credentials are still in the secret store.
 +    if (!hasCloudPublicConfig) return null;
-     const [url, issuer, environmentCredential] = yield* Effect.all([
-       readSecretString(RELAY_URL_SECRET),
-       readSecretString(RELAY_ISSUER_SECRET),
-@@ -461,9 +465,11 @@ export const make = Effect.gen(function* () {
+     const [url, issuer, environmentCredential] = yield* Effect.all(
+       [
+         readSecretString(RELAY_URL_SECRET),
+@@ -496,9 +500,11 @@ export const make = Effect.gen(function* () {
        : null;
    });
  
@@ -397,10 +403,10 @@ index 95b68bf0..4f59d694 100644
    const makeRelayClient = (relayConfig: {
      readonly url: string;
 diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
-index e431ee0c..0c219401 100644
+index cffb7dfe..3826a8eb 100644
 --- a/apps/server/src/server.ts
 +++ b/apps/server/src/server.ts
-@@ -1231,6 +1231,13 @@ const layerMakeServer = Layer.unwrap(
+@@ -1152,6 +1152,13 @@ const layerMakeServer = Layer.unwrap(
      const layerCloudDesiredLinkReconcile = Layer.effectDiscard(
        Effect.gen(function* () {
          const cloudLink = yield* CloudLink.CloudLink;

@@ -1,0 +1,47 @@
+diff --git a/apps/server/vite.config.ts b/apps/server/vite.config.ts
+index 27abc526..e627f3e3 100644
+--- a/apps/server/vite.config.ts
++++ b/apps/server/vite.config.ts
+@@ -86,6 +86,11 @@ export default mergeConfig(
+           dependsOn: ["@t3tools/web#build"],
+           cache: false,
+         },
++        // A local tsbuildinfo is leftover build state, not a typecheck input.
++        typecheck: {
++          command: "effect-tsgo tsrs --noEmit",
++          cache: { input: [{ auto: true }, "!*.tsbuildinfo"] },
++        },
+       },
+     },
+     pack: {
+diff --git a/apps/web/vite.config.ts b/apps/web/vite.config.ts
+index 640f9324..71ea2a19 100644
+--- a/apps/web/vite.config.ts
++++ b/apps/web/vite.config.ts
+@@ -406,7 +406,13 @@ export default defineConfig(({ command, mode }) => {
+       : pkg.version);
+   return {
+     run: {
+-      tasks: {},
++      tasks: {
++        // A local tsbuildinfo is leftover build state, not a typecheck input.
++        typecheck: {
++          command: "effect-tsgo tsrs --noEmit",
++          cache: { input: [{ auto: true }, "!*.tsbuildinfo"] },
++        },
++      },
+     },
+     assetsInclude: ["**/*.wasm"],
+     plugins: [
+diff --git a/packages/shared/package.json b/packages/shared/package.json
+index 426c7cf0..da771c17 100644
+--- a/packages/shared/package.json
++++ b/packages/shared/package.json
+@@ -758,6 +758,7 @@
+     }
+   },
+   "scripts": {
++    "typecheck": "effect-tsgo tsrs --noEmit",
+     "test": "vp test run --config ../../vite.config.ts --dir ."
+   },
+   "dependencies": {
