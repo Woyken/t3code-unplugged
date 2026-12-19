@@ -1,8 +1,8 @@
 diff --git a/packages/provider-opencode/src/server/v2/OpenCode2Client.ts b/packages/provider-opencode/src/server/v2/OpenCode2Client.ts
-index 2694f83e754..d278a511df6 100644
+index 8b3e3002..c693242a 100644
 --- a/packages/provider-opencode/src/server/v2/OpenCode2Client.ts
 +++ b/packages/provider-opencode/src/server/v2/OpenCode2Client.ts
-@@ -134,6 +134,19 @@ const SILENT_STREAM_TIMEOUT = "45 seconds";
+@@ -57,6 +57,19 @@ const SILENT_STREAM_TIMEOUT = "45 seconds";
  const SUBSCRIPTION_TIMEOUT = "10 seconds";
  
  const decodeEvent = Schema.decodeUnknownResult(Schema.fromJsonString(OpenCodeEvent));
@@ -22,7 +22,7 @@ index 2694f83e754..d278a511df6 100644
  const decodeEnvelope = Schema.decodeUnknownOption(
    Schema.fromJsonString(
      Schema.Struct({
-@@ -190,9 +203,23 @@ const readEvents = HttpClient.HttpClient.pipe(
+@@ -113,9 +126,23 @@ const readEvents = HttpClient.HttpClient.pipe(
        Stream.pipeThroughChannel(Sse.decode()),
        Stream.filterMapEffect((frame) => {
          const decoded = decodeEvent(frame.data);
@@ -50,10 +50,10 @@ index 2694f83e754..d278a511df6 100644
      ),
    ),
 diff --git a/packages/provider-opencode/src/server/v2/adapter.ts b/packages/provider-opencode/src/server/v2/adapter.ts
-index c2844d6bd39..8d8f7544721 100644
+index 4c3783f1..772c4a78 100644
 --- a/packages/provider-opencode/src/server/v2/adapter.ts
 +++ b/packages/provider-opencode/src/server/v2/adapter.ts
-@@ -639,8 +639,25 @@ const isUsageLimit = (error: {
+@@ -613,6 +613,10 @@ const isUsageLimit = (error: {
  }) =>
    (error.type === "provider.quota" && error.status !== 402) ||
    error.type === "provider.rate-limit" ||
@@ -62,6 +62,11 @@ index c2844d6bd39..8d8f7544721 100644
 +  error.type === "provider.model-budget-limit" ||
 +  error.type === "provider.budget-limit" ||
    claudeUsageLimit(error.message) !== undefined;
+ 
+ // ChatGPT-backed OpenAI models put the usage-limit reset in the 429 body as Unix seconds.
+@@ -626,6 +630,19 @@ const usageLimitResetAt = (body: string | undefined) =>
+     Option.getOrNull,
+   );
  
 +// Go windows and budgets report their reset as an absolute time in the error
 +// body, the same field OpenCode's own client reads.
@@ -79,7 +84,7 @@ index c2844d6bd39..8d8f7544721 100644
  const INTERRUPT_TIMEOUT = 10_000;
  const INSTRUCTIONS_KEY = "t3-code";
  const RECONNECT_ATTEMPTS = 5;
-@@ -3081,13 +3098,35 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
+@@ -3295,13 +3312,36 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
            return yield* endExecution(state, turn, { status: "interrupted" });
          case "session.execution.failed": {
            const { type, message, status, response } = event.data.error;
@@ -102,6 +107,7 @@ index c2844d6bd39..8d8f7544721 100644
 +          const resetAt = !usageLimit
 +            ? null
 +            : (bodyResetAt(response?.body) ??
++              usageLimitResetAt(response?.body) ??
 +              retryResetAt ??
 +              claudeUsageLimit(message)?.resetAt ??
 +              null);
@@ -111,7 +117,7 @@ index c2844d6bd39..8d8f7544721 100644
                message: readableProviderErrorMessage(message, status, response?.body),
                code: type,
 -              class: isUsageLimit(event.data.error) ? "usage_limit" : "provider_error",
--              resetAt: claudeUsageLimit(message)?.resetAt ?? null,
+-              resetAt: claudeUsageLimit(message)?.resetAt ?? usageLimitResetAt(response?.body),
 +              class: usageLimit ? "usage_limit" : "provider_error",
 +              resetAt,
              }),

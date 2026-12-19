@@ -15,10 +15,10 @@ index 27abc526..e627f3e3 100644
      },
      pack: {
 diff --git a/apps/web/vite.config.ts b/apps/web/vite.config.ts
-index 640f9324..71ea2a19 100644
+index 863d4548..6a211bc9 100644
 --- a/apps/web/vite.config.ts
 +++ b/apps/web/vite.config.ts
-@@ -406,7 +406,13 @@ export default defineConfig(({ command, mode }) => {
+@@ -419,7 +419,13 @@ export default defineConfig(({ command, mode }) => {
        : pkg.version);
    return {
      run: {
@@ -34,10 +34,10 @@ index 640f9324..71ea2a19 100644
      assetsInclude: ["**/*.wasm"],
      plugins: [
 diff --git a/packages/shared/package.json b/packages/shared/package.json
-index 426c7cf0..da771c17 100644
+index 5d605bbd..8d2256d2 100644
 --- a/packages/shared/package.json
 +++ b/packages/shared/package.json
-@@ -758,6 +758,7 @@
+@@ -804,6 +804,7 @@
      }
    },
    "scripts": {

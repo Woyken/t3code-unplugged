@@ -1,16 +1,16 @@
 diff --git a/apps/mobile/src/App.tsx b/apps/mobile/src/App.tsx
-index 01172459..488aee42 100644
+index b5aeae6c..397b5c66 100644
 --- a/apps/mobile/src/App.tsx
 +++ b/apps/mobile/src/App.tsx
-@@ -113,6 +113,7 @@ import {
+@@ -124,6 +124,7 @@ import {
  import { pruneNewTaskFlowStates } from "./features/threads/new-task-flow-state";
  import { pruneNewTaskBranchCheckouts } from "./features/threads/NewTaskDraftRouteScreen";
  import { installAppUpdateChecks } from "./features/updates/app-updates";
 +import { installReleaseUpdateNotice } from "./features/updates/releaseUpdateNotice";
+ import { markLaunchSettled } from "./lib/launchSettled";
  import { perfProbe } from "./features/development/perf-probe-hooks";
  
- import "../global.css";
-@@ -249,6 +250,7 @@ const appServiceDisposers = [
+@@ -256,6 +257,7 @@ const appServiceDisposers = [
    installAgentNotificationNavigation(linkToAppPath),
    installAppShortcuts(linkToAppPath),
    installAppUpdateChecks(),
@@ -61,7 +61,7 @@ index 6cb99a79..c2ce506e 100644
            accessibilityLabel={gt`Version ${{ version: versionLabel }}`}
 diff --git a/apps/mobile/src/features/updates/releaseUpdateNotice.ts b/apps/mobile/src/features/updates/releaseUpdateNotice.ts
 new file mode 100644
-index 00000000..6e7d330f
+index 00000000..8a442410
 --- /dev/null
 +++ b/apps/mobile/src/features/updates/releaseUpdateNotice.ts
 @@ -0,0 +1,88 @@
@@ -69,11 +69,10 @@ index 00000000..6e7d330f
 +import { compareSemverVersions } from "@t3tools/shared/semver";
 +import * as Application from "expo-application";
 +import Constants from "expo-constants";
-+import { msg } from "gt-react-native";
++import { getMessages, msg } from "gt-react-native";
 +import { Platform } from "react-native";
 +
 +import * as Dialog from "../../components/ui/Dialog";
-+import { m } from "../../i18n/messages";
 +import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 +
 +export const LATEST_RELEASE_URL = `${CLI_RELEASES_PAGE_URL}/latest`;
@@ -123,6 +122,7 @@ index 00000000..6e7d330f
 +      ) {
 +        return;
 +      }
++      const m = await getMessages();
 +      Dialog.alert(
 +        m(msg`Update available`),
 +        m(
