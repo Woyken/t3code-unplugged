@@ -1,34 +1,29 @@
 diff --git a/apps/server/src/binCli.ts b/apps/server/src/binCli.ts
-index 6d32c7ce..62d7e849 100644
+index d275f8c5..ace71cf7 100644
 --- a/apps/server/src/binCli.ts
 +++ b/apps/server/src/binCli.ts
-@@ -9,7 +9,7 @@ import * as Effect from "effect/Effect";
+@@ -8,7 +8,7 @@ import * as Effect from "effect/Effect";
  import * as Layer from "effect/Layer";
  import * as References from "effect/References";
  import * as Runtime from "effect/Runtime";
 -import { Argument, Command } from "effect/cli";
 +import { Command } from "effect/cli";
  import * as CliError from "effect/cli/CliError";
+ import * as FetchHttpClient from "effect/http/FetchHttpClient";
  
- import * as NetService from "@t3tools/shared/Net";
-@@ -20,7 +20,6 @@ import { environmentCommand } from "./cli/environment.ts";
- import { appCommand } from "./cli/app.ts";
- import { browserCommand } from "./cli/browser.ts";
- import { pairCommand } from "./cli/pair.ts";
--import { hasCloudPublicConfig } from "./cloud/publicConfig.ts";
+@@ -37,10 +37,9 @@ import type { threadCommand } from "./cli/thread.ts";
+ import type { traceCommand } from "./cli/trace.ts";
+ import type { triageCommand } from "./cli/triage.ts";
+ import type { uninstallCommand } from "./cli/uninstall.ts";
+-import type { connectCommand, statusCommand, upCommand } from "./cli/up.ts";
++import type { statusCommand, upCommand } from "./cli/up.ts";
+ import type { updateCommand } from "./cli/update.ts";
+ import type { workflowCommand } from "./cli/workflow.ts";
+-import { hasCloudPublicConfig } from "./cloud/hasCloudPublicConfig.ts";
  import { extendConnectionAttemptTimeout, keepOutboundFetchOnHttp1 } from "./outboundHttp.ts";
- import { sharedServerCommandFlags } from "./cli/config.ts";
- import { projectCommand } from "./cli/project.ts";
-@@ -45,7 +44,7 @@ import { servicePreflightCommand } from "./cli/servicePreflight.ts";
- import { themeCommand } from "./cli/theme.ts";
- import { traceCommand } from "./cli/trace.ts";
- import { triageCommand } from "./cli/triage.ts";
--import { connectCommand, statusCommand, upCommand } from "./cli/up.ts";
-+import { statusCommand, upCommand } from "./cli/up.ts";
  
  const layerCliRuntime = Layer.mergeAll(
-   NodeServices.layer,
-@@ -54,31 +53,7 @@ const layerCliRuntime = Layer.mergeAll(
+@@ -50,30 +49,6 @@ const layerCliRuntime = Layer.mergeAll(
    FetchHttpClient.layer,
  );
  
@@ -56,24 +51,66 @@ index 6d32c7ce..62d7e849 100644
 -  ),
 -);
 -
--export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
-+export const makeCli = (_options?: { readonly cloudEnabled?: boolean }) =>
-   Command.make("t3", { ...sharedServerCommandFlags }).pipe(
-     Command.withDescription(
-       "Run T3 Code in this terminal and open it in your browser. To use it from your other devices, run `t3 up`.",
-@@ -126,7 +101,6 @@ export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
-       doctorCommand,
-       policyCommand,
-       triageCommand,
--      cloudEnabled ? connectCommand : connectUnavailableCommand,
-     ]),
-   );
+ const helpCommand = Command.make("help").pipe(
+   Command.withDescription("Show command help."),
+   Command.withHandler(() =>
+@@ -141,9 +116,7 @@ type LoadedCliSubcommand =
+   | typeof traceCommand
+   | typeof doctorCommand
+   | typeof policyCommand
+-  | typeof triageCommand
+-  | typeof connectCommand
+-  | typeof connectUnavailableCommand;
++  | typeof triageCommand;
  
+ type CliSubcommand = LoadedCliSubcommand | ReturnType<typeof makeSubcommandStub>;
+ 
+@@ -155,9 +128,7 @@ interface LazySubcommandDescriptor {
+   readonly load: () => Promise<LoadedCliSubcommand>;
+ }
+ 
+-function makeSubcommandEntries(
+-  cloudEnabled: boolean,
+-): ReadonlyArray<CliSubcommand | LazySubcommandDescriptor> {
++function makeSubcommandEntries(): ReadonlyArray<CliSubcommand | LazySubcommandDescriptor> {
+   return [
+     helpCommand,
+     {
+@@ -319,14 +290,6 @@ function makeSubcommandEntries(
+         "Investigate a T3 Code problem on this machine with Claude Code, Codex, or Antigravity, and help file a good issue.",
+       load: () => import("./cli/triage.ts").then((m) => m.triageCommand),
+     },
+-    cloudEnabled
+-      ? {
+-          name: "connect",
+-          description:
+-            "Set up T3 Connect for this machine. Same as `t3 up --connect`. With --for, ask a signed-in device to add it instead of signing in here.",
+-          load: () => import("./cli/up.ts").then((m) => m.connectCommand),
+-        }
+-      : connectUnavailableCommand,
+   ];
+ }
+ 
+@@ -345,13 +308,12 @@ function subcommandsToLoad(args: ReadonlyArray<string>): "all" | ReadonlySet<str
+ }
+ 
+ async function buildCli({
+-  cloudEnabled = hasCloudPublicConfig,
+   args,
+ }: {
+   readonly cloudEnabled?: boolean;
+   readonly args?: ReadonlyArray<string>;
+ } = {}) {
+-  const entries = makeSubcommandEntries(cloudEnabled);
++  const entries = makeSubcommandEntries();
+   const selection = args === undefined ? "all" : subcommandsToLoad(args);
+ 
+   const subcommands: ReadonlyArray<CliSubcommand> = await Promise.all(
 diff --git a/apps/server/src/cli/connect.test.ts b/apps/server/src/cli/connect.test.ts
-index cfeb7262..6693d214 100644
+index df35a676..f4b46d4b 100644
 --- a/apps/server/src/cli/connect.test.ts
 +++ b/apps/server/src/cli/connect.test.ts
-@@ -1,32 +1,8 @@
+@@ -1,33 +1,9 @@
 -// oxlint-disable effecttsgo/node-builtin-import -- CLI integration exercises the Node HTTP boundary.
 -import * as NodeHttp from "node:http";
 -
@@ -90,9 +127,8 @@ index cfeb7262..6693d214 100644
 -import * as FetchHttpClient from "effect/http/FetchHttpClient";
  import * as Option from "effect/Option";
 -import * as TestConsole from "effect/testing/TestConsole";
--import { Command } from "effect/cli";
  
--import { makeCli } from "../binCli.ts";
+-import { runCliWith } from "../binCli.ts";
 -import { CLOUD_CLI_DESIRED_LINK_SECRET } from "../cloud/CliState.ts";
 -import {
 -  CLOUD_ENDPOINT_RUNTIME_CONFIG,
@@ -104,13 +140,14 @@ index cfeb7262..6693d214 100644
 -  persistServerRuntimeState,
 -} from "../serverRuntimeState.ts";
  import { acquireRelayClientForLink } from "./connect.ts";
+-import { resolveHostCliCommand } from "./invocation.ts";
  
  const managedExecutable = {
-@@ -64,140 +40,3 @@ it.effect("does not install the relay client when the user declines the managed
-     assert.equal(installCalls, 0);
+   status: "available",
+@@ -65,139 +41,3 @@ it.effect("does not install the relay client when the user declines the managed
    }),
  );
--
+ 
 -it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))(
 -  "t3 connect unlink and status",
 -  (it) => {
@@ -182,12 +219,10 @@ index cfeb7262..6693d214 100644
 -              );
 -        }
 -
--        yield* Command.runWith(makeCli({ cloudEnabled: true }), { version: "0.0.0" })([
--          "connect",
--          options?.command ?? "unlink",
--          "--base-dir",
--          baseDir,
--        ]).pipe(
+-        yield* runCliWith(["connect", options?.command ?? "unlink", "--base-dir", baseDir], {
+-          version: "0.0.0",
+-          cloudEnabled: true,
+-        }).pipe(
 -          // TestConsole has no reader for Console.warn.
 -          Effect.updateService(Console.Console, (console) => ({
 -            ...console,
@@ -197,7 +232,7 @@ index cfeb7262..6693d214 100644
 -          })),
 -        );
 -
--        return { requests, warnings, printed: (yield* TestConsole.logLines).join("\n") };
+-        return { baseDir, requests, warnings, printed: (yield* TestConsole.logLines).join("\n") };
 -      }).pipe(
 -        Effect.scoped,
 -        Effect.provide(
@@ -238,17 +273,19 @@ index cfeb7262..6693d214 100644
 -
 -    it.effect("asks a running server to stop its tunnel", () =>
 -      Effect.gen(function* () {
--        const { requests, printed, warnings } = yield* runConnect(process.pid);
+-        const { baseDir, requests, printed, warnings } = yield* runConnect(process.pid);
 -
 -        assert.deepEqual(requests, ["POST /api/connect/unlink"]);
 -        assert.include(printed, "T3 Connect is disabled locally.");
 -        assert.notInclude(warnings.join("\n"), "cloudflared process");
+-        const { command } = yield* resolveHostCliCommand("connect login", ["--base-dir", baseDir]);
+-        assert.include(warnings.join("\n"), command);
 -      }),
 -    );
 -  },
 -);
 diff --git a/apps/server/src/cloud/config.ts b/apps/server/src/cloud/config.ts
-index 6fc81ed7..8c81a782 100644
+index 2d03ac32..c9ad4372 100644
 --- a/apps/server/src/cloud/config.ts
 +++ b/apps/server/src/cloud/config.ts
 @@ -7,6 +7,7 @@ import * as Option from "effect/Option";
@@ -259,7 +296,7 @@ index 6fc81ed7..8c81a782 100644
  
  export const CLOUD_MINT_PUBLIC_KEY = "cloud-mint-ed25519-public-key";
  export const CLOUD_ENDPOINT_RUNTIME_CONFIG = "cloud-endpoint-runtime-config";
-@@ -53,6 +54,9 @@ export const readAgentActivityPublishingActive: (
+@@ -54,6 +55,9 @@ export const readAgentActivityPublishingActive: (
    secrets: ServerSecretStore.ServerSecretStore["Service"],
  ) => Effect.Effect<boolean> = Effect.fn("config.readAgentActivityPublishingActive")(
    function* (secrets: ServerSecretStore.ServerSecretStore["Service"]) {
@@ -269,8 +306,25 @@ index 6fc81ed7..8c81a782 100644
      const readSecretString = (name: string) =>
        secrets
          .get(name)
+diff --git a/apps/server/src/cloud/hasCloudPublicConfig.ts b/apps/server/src/cloud/hasCloudPublicConfig.ts
+index 0b86bbc4..98eb55dd 100644
+--- a/apps/server/src/cloud/hasCloudPublicConfig.ts
++++ b/apps/server/src/cloud/hasCloudPublicConfig.ts
+@@ -25,8 +25,7 @@ export const buildTimeClerkCliOAuthClientId = readBuildTimeValue(
+     : __T3CODE_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__,
+ );
+ 
+-export const hasCloudPublicConfig = Boolean(
+-  (normalizeSecureRelayUrl(process.env.T3CODE_RELAY_URL ?? "") ?? buildTimeRelayUrl) &&
+-  (process.env.T3CODE_CLERK_PUBLISHABLE_KEY?.trim() || buildTimeClerkPublishableKey) &&
+-  (process.env.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID?.trim() || buildTimeClerkCliOAuthClientId),
+-);
++// Unplugged build: T3 Connect is removed, so nothing cloud-gated may turn on.
++// The explicit `boolean` keeps callers from treating the rest of a function as
++// unreachable.
++export const hasCloudPublicConfig: boolean = false;
 diff --git a/apps/server/src/cloud/publicConfig.ts b/apps/server/src/cloud/publicConfig.ts
-index 9a114072..be4a2355 100644
+index 458453a8..ef5319da 100644
 --- a/apps/server/src/cloud/publicConfig.ts
 +++ b/apps/server/src/cloud/publicConfig.ts
 @@ -4,7 +4,6 @@ import {
@@ -281,8 +335,16 @@ index 9a114072..be4a2355 100644
  import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
  import * as Config from "effect/Config";
  import * as ConfigProvider from "effect/ConfigProvider";
-@@ -42,15 +41,6 @@ function readBuildTimeValue(value: string | undefined): string {
-   return typeof value === "undefined" ? "" : value.trim();
+@@ -16,7 +15,6 @@ import {
+   buildTimeClerkCliOAuthClientId,
+   buildTimeClerkPublishableKey,
+   buildTimeRelayUrl,
+-  hasCloudPublicConfig,
+   readBuildTimeValue,
+ } from "./hasCloudPublicConfig.ts";
+ 
+@@ -43,15 +41,6 @@ function validateRelayUrl(value: string) {
+     : Effect.succeed(relayUrl);
  }
  
 -function normalizeSecureUrl(value: string): string | null {
@@ -294,10 +356,10 @@ index 9a114072..be4a2355 100644
 -  }
 -}
 -
- const buildTimeRelayUrl =
-   typeof __T3CODE_BUILD_RELAY_URL__ === "undefined"
-     ? ""
-@@ -84,21 +74,11 @@ const buildTimeRelayClientTracing = {
+ const buildTimeRelayClientTracing = {
+   tracesUrl: readBuildTimeValue(
+     typeof __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_URL__ === "undefined"
+@@ -71,21 +60,11 @@ const buildTimeRelayClientTracing = {
  } as const;
  
  export function resolveRelayClientTracingConfig(
@@ -323,15 +385,11 @@ index 9a114072..be4a2355 100644
  }
  
  function makeRelayUrlConfig(fallback = buildTimeRelayUrl) {
-@@ -218,8 +198,7 @@ export function makeCloudCliOAuthConfig({
+@@ -205,4 +184,7 @@ export function makeCloudCliOAuthConfig({
  
  export const cloudCliOAuthConfig = makeCloudCliOAuthConfig();
  
--export const hasCloudPublicConfig = Boolean(
--  (normalizeSecureRelayUrl(process.env.T3CODE_RELAY_URL ?? "") ?? buildTimeRelayUrl) &&
--  (process.env.T3CODE_CLERK_PUBLISHABLE_KEY?.trim() || buildTimeClerkPublishableKey) &&
--  (process.env.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID?.trim() || buildTimeClerkCliOAuthClientId),
--);
+-export { hasCloudPublicConfig };
 +// Unplugged build: T3 Connect is removed, so nothing cloud-gated may turn on.
 +// The explicit `boolean` keeps callers from treating the rest of a function as
 +// unreachable.
@@ -366,10 +424,10 @@ index ba1c326d..8b72d4cf 100644
        yield* tracesTo({
          schemaVersion: 1,
 diff --git a/apps/server/src/relay/AgentAwarenessRelay.ts b/apps/server/src/relay/AgentAwarenessRelay.ts
-index a16b9d99..0596e98d 100644
+index 179db446..483ae9ff 100644
 --- a/apps/server/src/relay/AgentAwarenessRelay.ts
 +++ b/apps/server/src/relay/AgentAwarenessRelay.ts
-@@ -51,6 +51,7 @@ import {
+@@ -53,6 +53,7 @@ import {
    RELAY_URL_SECRET,
  } from "../cloud/config.ts";
  import { EnvironmentSigningKey } from "../cloud/environmentKeys.ts";
@@ -377,7 +435,7 @@ index a16b9d99..0596e98d 100644
  import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
  import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
  import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
-@@ -483,6 +484,9 @@ export const make = Effect.gen(function* () {
+@@ -519,6 +520,9 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
        );
  
    const readRelayConfig = Effect.gen(function* () {
@@ -387,7 +445,7 @@ index a16b9d99..0596e98d 100644
      const [url, issuer, environmentCredential] = yield* Effect.all(
        [
          readSecretString(RELAY_URL_SECRET),
-@@ -496,9 +500,11 @@ export const make = Effect.gen(function* () {
+@@ -532,9 +536,11 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
        : null;
    });
  
@@ -403,10 +461,10 @@ index a16b9d99..0596e98d 100644
    const makeRelayClient = (relayConfig: {
      readonly url: string;
 diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
-index cffb7dfe..3826a8eb 100644
+index db50e19f..352e07f9 100644
 --- a/apps/server/src/server.ts
 +++ b/apps/server/src/server.ts
-@@ -1152,6 +1152,13 @@ const layerMakeServer = Layer.unwrap(
+@@ -1216,6 +1216,13 @@ const layerMakeServer = Layer.unwrap(
      const layerCloudDesiredLinkReconcile = Layer.effectDiscard(
        Effect.gen(function* () {
          const cloudLink = yield* CloudLink.CloudLink;

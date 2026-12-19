@@ -2,7 +2,7 @@
 description: Repairs the unplugged patch series when a new upstream tag stops applying.
 mode: primary
 model: opencode/deepseek-v4.1-flash-free#high
-steps: 100
+steps: 200
 permissions:
   # Default to normal tool access. The runner has no repository write token and
   # the checkout persists no credentials; these denies protect the remaining

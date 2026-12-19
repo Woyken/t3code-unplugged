@@ -1,5 +1,5 @@
 diff --git a/apps/server/src/guest/GuestShareService.test.ts b/apps/server/src/guest/GuestShareService.test.ts
-index c9755715..63d7b1f3 100644
+index e5b999e0..cdda6aab 100644
 --- a/apps/server/src/guest/GuestShareService.test.ts
 +++ b/apps/server/src/guest/GuestShareService.test.ts
 @@ -14,6 +14,7 @@ import {
@@ -16,12 +16,12 @@ index c9755715..63d7b1f3 100644
  import * as ServerConfig from "../config.ts";
 +import * as DirectEndpoints from "../environment/DirectEndpoints.ts";
  import * as SqlitePersistence from "../persistence/Sqlite.ts";
- import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
  import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts";
-@@ -88,6 +90,16 @@ const layerConnect = Layer.mock(CloudManagedEndpointRuntime)({
-     protocol: "http2",
-   })),
- });
+ import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
+@@ -98,6 +100,16 @@ const layerConnect = (getHostname: Effect.Effect<string | null>) =>
+       withLinkStateLock: (effect) => effect,
+     }),
+   );
 +// Direct endpoints the fake server advertises; tests set them to [] to simulate loopback-only.
 +const directEndpoints = Ref.makeUnsafe<ReadonlyArray<ServerDirectEndpoint>>([]);
 +const lanEndpoint = {
@@ -32,30 +32,28 @@ index c9755715..63d7b1f3 100644
 +  resolveAvailable: () => Ref.get(directEndpoints),
 +  resolve: () => Ref.get(directEndpoints),
 +});
- const layerProviders = Layer.mock(ProviderRegistry.ProviderRegistry)({
-   getProviders: Effect.succeed([]),
- });
-@@ -149,6 +161,7 @@ const layerTest = GuestShareService.layer.pipe(
-   Layer.provide(layerProviders),
-   Layer.provideMerge(ServerSettings.layerTest({ guestSharingEnabled: true })),
-   Layer.provide(layerConnect),
-+  Layer.provide(layerDirectEndpoints),
-   Layer.provideMerge(layerAnalytics),
-   Layer.provide(ServerSecretStore.layer),
-   Layer.provide(DocumentText.layer),
-@@ -158,8 +171,9 @@ const layerTest = GuestShareService.layer.pipe(
+ const layerProviders = ProviderRegistry.layerEmpty;
+ const layerConfig = ServerConfig.layerTest(process.cwd(), { prefix: "t3-guest-share-" });
+ // The real cleanup also closes terminals, previews and devices; these tests only need the files gone.
+@@ -146,6 +158,7 @@ const makeLayerTest = (getHostname: Effect.Effect<string | null> = Effect.succee
+     Layer.provide(layerProviders),
+     Layer.provideMerge(ServerSettings.layerTest({ guestSharingEnabled: true })),
+     Layer.provide(layerConnect(getHostname)),
++    Layer.provide(layerDirectEndpoints),
+     Layer.provide(layerAnalytics),
+     Layer.provide(ServerSecretStore.layer),
+     Layer.provide(DocumentText.layer),
+@@ -156,7 +169,8 @@ const layerTest = makeLayerTest();
  
  const threadId = ThreadId.make("thread:guest-share-service");
  
 -const shareThreadFor = Effect.fn(function* (threadId: ThreadId) {
--  yield* Ref.set(hostname, "env.t3.test");
 +const shareThreadFor = Effect.fn(function* (threadId: ThreadId, overLan = false) {
-+  yield* Ref.set(hostname, overLan ? null : "env.t3.test");
 +  yield* Ref.set(directEndpoints, overLan ? [lanEndpoint] : []);
    const orchestrator = yield* Orchestrator.OrchestratorV2;
    yield* orchestrator.dispatch({
      type: "thread.create",
-@@ -177,9 +191,13 @@ const shareThreadFor = Effect.fn(function* (threadId: ThreadId) {
+@@ -174,9 +188,13 @@ const shareThreadFor = Effect.fn(function* (threadId: ThreadId) {
    });
    const guestShares = yield* GuestShareService.GuestShareService;
    const { url } = yield* guestShares.create({ threadId });
@@ -71,7 +69,7 @@ index c9755715..63d7b1f3 100644
  });
  const shareThread = shareThreadFor(threadId);
  
-@@ -296,6 +314,23 @@ it.effect("redeems only a short invite whose signature and share id are both cur
+@@ -293,6 +311,23 @@ it.effect("redeems only a short invite whose signature and share id are both cur
    }).pipe(Effect.provide(layerTest)),
  );
  
@@ -89,14 +87,14 @@ index c9755715..63d7b1f3 100644
 +    assert.equal((yield* Effect.flip(guestShares.check(joined.token))).reason, "inactive");
 +    yield* Ref.set(directEndpoints, [lanEndpoint]);
 +    assert.isTrue(Exit.isSuccess(yield* Effect.exit(guestShares.check(joined.token))));
-+  }).pipe(Effect.provide(layerTest)),
++  }).pipe(Effect.provide(makeLayerTest(Effect.succeed(null)))),
 +);
 +
  it.effect("closes an open guest stream when T3 Connect stops serving the link's host", () =>
    Effect.gen(function* () {
-     const { guestShares, credential } = yield* shareThread;
+     const hostname = yield* Ref.make<string | null>("env.t3.test");
 diff --git a/apps/server/src/guest/GuestShareService.ts b/apps/server/src/guest/GuestShareService.ts
-index cd392af6..18f4d54b 100644
+index abe98e30..0fb5df79 100644
 --- a/apps/server/src/guest/GuestShareService.ts
 +++ b/apps/server/src/guest/GuestShareService.ts
 @@ -8,9 +8,11 @@ import {
@@ -111,7 +109,7 @@ index cd392af6..18f4d54b 100644
    type OrchestrationV2AppThread,
    type OrchestrationV2CommandOutputFrame,
    type OrchestrationV2DomainEvent,
-@@ -45,6 +47,7 @@ import {
+@@ -49,6 +51,7 @@ import {
  } from "../attachmentStore.ts";
  import * as ServerConfig from "../config.ts";
  import { CloudManagedEndpointRuntime } from "../cloud/ManagedEndpointRuntime.ts";
@@ -119,8 +117,8 @@ index cd392af6..18f4d54b 100644
  import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts";
  import { GUEST_FAILURE } from "../orchestration-v2/GuestShareDecider.ts";
  import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
-@@ -77,10 +80,23 @@ const SNAPSHOT_ROW_LIMIT = 600;
- const SNAPSHOT_USER_TURN_LIMIT = 20;
+@@ -89,10 +92,23 @@ const SHARE_ID_BYTES = 16;
+ const INVITE_SIGNATURE_BYTES = 16;
  // Shares with no open guest stream whose sent image replies are still kept.
  const SHARED_THREAD_REPLIES_LIMIT = 64;
 -// How soon an open read notices that its link stopped working, such as Connect no longer serving
@@ -145,7 +143,7 @@ index cd392af6..18f4d54b 100644
  const GUEST_ACCESS_MESSAGES = {
    ...GUEST_FAILURE,
    invalid: "This guest link is not valid.",
-@@ -151,7 +167,7 @@ export class GuestShareService extends Context.Service<
+@@ -163,7 +179,7 @@ export class GuestShareService extends Context.Service<
      readonly redeem: (
        request: GuestRedeemRequest,
      ) => Effect.Effect<
@@ -154,7 +152,7 @@ index cd392af6..18f4d54b 100644
        GuestShareAccessError
      >;
      /** Succeeds while the session can still open its share. */
-@@ -241,6 +257,7 @@ const make = Effect.gen(function* () {
+@@ -258,6 +274,7 @@ const make = Effect.gen(function* () {
    const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
    const serverSettings = yield* ServerSettings.ServerSettingsService;
    const managedEndpoint = yield* CloudManagedEndpointRuntime;
@@ -162,10 +160,10 @@ index cd392af6..18f4d54b 100644
    const { attachmentsDir } = yield* ServerConfig.ServerConfig;
    const fileSystem = yield* FileSystem.FileSystem;
    const random = yield* SecureRandom.SecureRandom;
-@@ -301,6 +318,32 @@ const make = Effect.gen(function* () {
-   const connectHostname = managedEndpoint.inspectConnector.pipe(
-     Effect.map((facts) => facts?.hostname ?? null),
-   );
+@@ -338,6 +355,32 @@ const make = Effect.gen(function* () {
+       }),
+     );
+   });
 +  /**
 +   * The host a new link points at: the T3 Connect tunnel when one is linked, otherwise a direct
 +   * address another device on this network can reach. Null while this server is loopback-only.
@@ -195,7 +193,7 @@ index cd392af6..18f4d54b 100644
    // A beta: while it is off, no link opens and every guest request is refused.
    const sharingEnabled = serverSettings.getSettings.pipe(
      Effect.map((settings) => settings.guestSharingEnabled),
-@@ -325,7 +368,7 @@ const make = Effect.gen(function* () {
+@@ -362,7 +405,7 @@ const make = Effect.gen(function* () {
        Effect.orDie,
      );
  
@@ -204,7 +202,7 @@ index cd392af6..18f4d54b 100644
    const authorize = Effect.fn("GuestShareService.authorize")(function* (
      token: string,
      kind: "invite" | "session",
-@@ -347,7 +390,7 @@ const make = Effect.gen(function* () {
+@@ -384,7 +427,7 @@ const make = Effect.gen(function* () {
        thread.deletedAt !== null ||
        DateTime.toEpochMillis(now) >= Date.parse(share.expiresAt) ||
        (kind === "session" && share.guestName === null) ||
@@ -213,7 +211,7 @@ index cd392af6..18f4d54b 100644
      ) {
        return yield* inactive;
      }
-@@ -358,9 +401,9 @@ const make = Effect.gen(function* () {
+@@ -395,9 +438,9 @@ const make = Effect.gen(function* () {
      if (!(yield* sharingEnabled)) {
        return yield* new GuestShareCreateError({ reason: "disabled" });
      }
@@ -225,7 +223,7 @@ index cd392af6..18f4d54b 100644
      }
      const shareId = GuestShareId.make(base64UrlEncode(yield* random.randomBytes(SHARE_ID_BYTES)));
      const now = yield* DateTime.now;
-@@ -373,6 +416,7 @@ const make = Effect.gen(function* () {
+@@ -410,6 +453,7 @@ const make = Effect.gen(function* () {
          shareId,
          host,
          expiresAt,
@@ -233,7 +231,7 @@ index cd392af6..18f4d54b 100644
        })
        .pipe(
          // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error that carries only a reason code clients match on
-@@ -386,7 +430,7 @@ const make = Effect.gen(function* () {
+@@ -423,7 +467,7 @@ const make = Effect.gen(function* () {
        return yield* new GuestShareCreateError({ reason: "changed" });
      }
      const credential = yield* signInvite(shareId);
@@ -242,7 +240,7 @@ index cd392af6..18f4d54b 100644
    });
  
    const redeem = Effect.fn("GuestShareService.redeem")(function* (request: GuestRedeemRequest) {
-@@ -401,7 +445,7 @@ const make = Effect.gen(function* () {
+@@ -438,7 +482,7 @@ const make = Effect.gen(function* () {
      // Guests have no client connection, so their events carry no surface.
      yield* analytics.record("feature.used", { feature: "guest_share.join" });
      const token = yield* signSession({ kind: "session", threadId: thread.id, shareId: share.id });
@@ -251,7 +249,7 @@ index cd392af6..18f4d54b 100644
    });
  
    const check = Effect.fn("GuestShareService.check")(function* (session: string) {
-@@ -487,15 +531,45 @@ const make = Effect.gen(function* () {
+@@ -519,15 +563,45 @@ const make = Effect.gen(function* () {
        return yield* new GuestShareAccessError({ reason: "empty" });
      }
      const attachments = yield* storeUploads(thread.id, uploads);
@@ -298,7 +296,7 @@ index cd392af6..18f4d54b 100644
      yield* analytics.record("feature.used", {
        feature: "guest_message.submit",
        variant: attachments.length === 0 ? "text_only" : "with_files",
-@@ -646,14 +720,14 @@ const make = Effect.gen(function* () {
+@@ -714,14 +788,14 @@ const make = Effect.gen(function* () {
          }),
        ),
        Stream.takeUntil((event) => event.type === "ended"),
@@ -317,7 +315,7 @@ index cd392af6..18f4d54b 100644
          ),
        ),
 diff --git a/apps/server/src/guest/http.ts b/apps/server/src/guest/http.ts
-index 24b5ddf0..f3ef5e7e 100644
+index 0ec2436d..98d5278b 100644
 --- a/apps/server/src/guest/http.ts
 +++ b/apps/server/src/guest/http.ts
 @@ -113,11 +113,12 @@ const redeemRoute = HttpRouter.add(
@@ -336,7 +334,7 @@ index 24b5ddf0..f3ef5e7e 100644
              path: GUEST_ROUTE_PREFIX,
              maxAge: Duration.millis(GUEST_SHARE_TTL_MS),
 diff --git a/apps/server/src/orchestration-v2/GuestShare.test.ts b/apps/server/src/orchestration-v2/GuestShare.test.ts
-index 29e74919..73d2f022 100644
+index 4946038a..75852079 100644
 --- a/apps/server/src/orchestration-v2/GuestShare.test.ts
 +++ b/apps/server/src/orchestration-v2/GuestShare.test.ts
 @@ -153,6 +153,37 @@ it.effect("redeems a guest link once and sends each guest message once, with its
@@ -407,10 +405,10 @@ index ae2ce695..772c54ed 100644
        return share === null ? Result.succeed(thread) : withShare(null);
      case "thread.guest-share.redeem": {
 diff --git a/apps/server/src/orchestration-v2/Orchestrator.ts b/apps/server/src/orchestration-v2/Orchestrator.ts
-index 40e442a3..c9ddece7 100644
+index acee4c85..8c468f8d 100644
 --- a/apps/server/src/orchestration-v2/Orchestrator.ts
 +++ b/apps/server/src/orchestration-v2/Orchestrator.ts
-@@ -730,6 +730,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
+@@ -766,6 +766,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
      case "thread.guest-share.open":
      case "thread.guest-share.redeem":
      case "thread.guest-share.close":
@@ -418,7 +416,7 @@ index 40e442a3..c9ddece7 100644
      case "thread.guest-message.submit":
      case "thread.guest-message.dismiss":
      case "thread.settle":
-@@ -18092,6 +18093,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+@@ -18616,6 +18617,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
        case "thread.guest-share.open":
        case "thread.guest-share.redeem":
        case "thread.guest-share.close":
@@ -426,10 +424,10 @@ index 40e442a3..c9ddece7 100644
        case "thread.guest-message.submit":
        case "thread.guest-message.dismiss":
          yield* dispatchGuestShare(command, events, effects);
-diff --git a/apps/server/src/orchestration-v2/testkit/OrchestratorScenario.ts b/apps/server/src/orchestration-v2/testkit/OrchestratorScenario.ts
-index 8f39fd79..b5adb19f 100644
---- a/apps/server/src/orchestration-v2/testkit/OrchestratorScenario.ts
-+++ b/apps/server/src/orchestration-v2/testkit/OrchestratorScenario.ts
+diff --git a/apps/server/testkit/OrchestratorScenario.ts b/apps/server/testkit/OrchestratorScenario.ts
+index d7d7414a..f4250a7c 100644
+--- a/apps/server/testkit/OrchestratorScenario.ts
++++ b/apps/server/testkit/OrchestratorScenario.ts
 @@ -143,6 +143,7 @@ function commandThreadIds(command: OrchestrationV2Command): ReadonlyArray<Thread
      case "thread.unarchive":
      case "thread.delete":
@@ -439,18 +437,18 @@ index 8f39fd79..b5adb19f 100644
      case "thread.settle":
      case "thread.auto-settle":
 diff --git a/apps/web/src/components/chat/GuestShareControls.tsx b/apps/web/src/components/chat/GuestShareControls.tsx
-index 8dcf7136..e8322aaa 100644
+index 14eda17c..bdcbe8cb 100644
 --- a/apps/web/src/components/chat/GuestShareControls.tsx
 +++ b/apps/web/src/components/chat/GuestShareControls.tsx
-@@ -16,6 +16,7 @@ import { useState } from "react";
+@@ -18,6 +18,7 @@ import { Atom } from "effect/reactivity";
  
  import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
  import { useDeadlinePassed } from "~/hooks/useDeadline";
 +import { useNowMinute } from "~/hooks/useNowMinute";
- import { useQuietThreadProjection } from "~/state/entities";
  import { serverEnvironment } from "~/state/server";
  import { useEnvironmentScope } from "~/state/session";
-@@ -25,6 +26,7 @@ import { cn } from "~/lib/utils";
+ import { environmentThreadDetails, threadEnvironment } from "~/state/threads";
+@@ -26,6 +27,7 @@ import { cn } from "~/lib/utils";
  import { useOrchestrationCommand } from "~/state/use-orchestration-command";
  import { DialogWindow } from "../DialogWindow";
  import { Button } from "../ui/button";
@@ -458,7 +456,7 @@ index 8dcf7136..e8322aaa 100644
  import {
    Dialog,
    DialogDescription,
-@@ -78,6 +80,10 @@ function GuestShareDialog({
+@@ -86,6 +88,10 @@ function GuestShareDialog({
    const createGuestShare = useAtomCommand(serverEnvironment.createGuestShare, {
      reportFailure: false,
    });
@@ -469,7 +467,7 @@ index 8dcf7136..e8322aaa 100644
    const { copyToClipboard, isCopied } = useCopyToClipboard({
      target: {
        target: "guest link",
-@@ -86,12 +92,28 @@ function GuestShareDialog({
+@@ -94,12 +100,28 @@ function GuestShareDialog({
      },
    });
    const [state, setState] = useState<CreateState>({ status: "idle" });
@@ -499,7 +497,7 @@ index 8dcf7136..e8322aaa 100644
      });
      if (result._tag === "Success") {
        setState({ status: "created", url: result.value.url });
-@@ -123,11 +145,33 @@ function GuestShareDialog({
+@@ -131,11 +153,33 @@ function GuestShareDialog({
            <DialogDescription>
              <T>
                The guest sees the thread as you do, including command output and the agent&apos;s
@@ -535,7 +533,7 @@ index 8dcf7136..e8322aaa 100644
            {state.status === "created" ? (
              <div className="flex items-center gap-2">
                <Input
-@@ -148,6 +192,14 @@ function GuestShareDialog({
+@@ -157,6 +201,14 @@ function GuestShareDialog({
                  : gt`The link works once and expires in 24 hours.`}
              </p>
            )}
@@ -574,10 +572,10 @@ index 0d6e7516..0ed8d657 100644
    }).pipe(Atom.withLabel(`guest-share:available:${environmentId}`)),
  );
 diff --git a/apps/web/src/components/settings/LabsSettingsPanel.tsx b/apps/web/src/components/settings/LabsSettingsPanel.tsx
-index c2db4b4e..a31c5c0d 100644
+index 1cb8ae86..d36cfa86 100644
 --- a/apps/web/src/components/settings/LabsSettingsPanel.tsx
 +++ b/apps/web/src/components/settings/LabsSettingsPanel.tsx
-@@ -185,24 +185,25 @@ function GuestLinksRow() {
+@@ -308,24 +308,25 @@ function GuestLinksRow() {
    const messages = useMessages();
    const scope = useOptionalSettingsScope();
    const primaryPolicy = usePrimaryManagedPolicy();
@@ -610,10 +608,10 @@ index c2db4b4e..a31c5c0d 100644
              Sharing & access
            </Link>
 diff --git a/apps/web/src/components/settings/settingsSearch.ts b/apps/web/src/components/settings/settingsSearch.ts
-index 95c6c9c1..977389eb 100644
+index 80cc3540..c3f0a06d 100644
 --- a/apps/web/src/components/settings/settingsSearch.ts
 +++ b/apps/web/src/components/settings/settingsSearch.ts
-@@ -617,7 +617,9 @@ const SETTINGS_SEARCH_ITEMS = [
+@@ -646,7 +646,9 @@ const SETTINGS_SEARCH_ITEMS = [
      title: msg("Guest links"),
      to: "/settings/labs",
      scope: "environment-defaults",
@@ -625,10 +623,10 @@ index 95c6c9c1..977389eb 100644
    {
      id: "workflows-beta",
 diff --git a/packages/client-runtime/src/operations/commands.ts b/packages/client-runtime/src/operations/commands.ts
-index f26c8621..0ff1667d 100644
+index f2db30d3..de9e2dd0 100644
 --- a/packages/client-runtime/src/operations/commands.ts
 +++ b/packages/client-runtime/src/operations/commands.ts
-@@ -615,6 +615,21 @@ export const closeGuestShare = Effect.fn("EnvironmentCommands.closeGuestShare")(
+@@ -625,6 +625,21 @@ export const closeGuestShare = Effect.fn("EnvironmentCommands.closeGuestShare")(
    return yield* simpleThreadCommand("thread.guest-share.close", input);
  });
  
@@ -651,10 +649,10 @@ index f26c8621..0ff1667d 100644
    readonly guestMessageId: GuestMessageId;
    readonly decision: "send" | "dismiss";
 diff --git a/packages/client-runtime/src/state/threadCommands.ts b/packages/client-runtime/src/state/threadCommands.ts
-index 5080c55e..320b303f 100644
+index 8903b12e..144b5a07 100644
 --- a/packages/client-runtime/src/state/threadCommands.ts
 +++ b/packages/client-runtime/src/state/threadCommands.ts
-@@ -34,6 +34,7 @@ import {
+@@ -26,6 +26,7 @@ import {
    archiveThread,
    closeGuestShare,
    resolveGuestMessage,
@@ -662,19 +660,17 @@ index 5080c55e..320b303f 100644
    cancelQueuedRun,
    createThread,
    deleteThread,
-@@ -290,6 +291,12 @@ export function createThreadEnvironmentAtoms<R, E>(
-       scheduler,
-       concurrency,
-     }),
-+    setGuestShareAutoApprove: createEnvironmentCommand(runtime, {
-+      label: "environment-data:commands:thread:set-guest-share-auto-approve",
-+      execute: setGuestShareAutoApprove,
-+      scheduler,
-+      concurrency,
-+    }),
-     resolveGuestMessage: createEnvironmentCommand(runtime, {
-       label: "environment-data:commands:thread:resolve-guest-message",
-       execute: resolveGuestMessage,
+@@ -249,6 +250,10 @@ export function createThreadEnvironmentAtoms<R, E>(
+     create: threadCommand("create", createThread),
+     delete: threadCommand("delete", deleteThread),
+     closeGuestShare: threadCommand("close-guest-share", closeGuestShare),
++    setGuestShareAutoApprove: threadCommand(
++      "set-guest-share-auto-approve",
++      setGuestShareAutoApprove,
++    ),
+     resolveGuestMessage: threadCommand("resolve-guest-message", resolveGuestMessage),
+     archive: threadCommand("archive", archiveThread),
+     unarchive: threadCommand("unarchive", unarchiveThread),
 diff --git a/packages/contracts/src/guestShare.ts b/packages/contracts/src/guestShare.ts
 index 715a837d..5d42ec45 100644
 --- a/packages/contracts/src/guestShare.ts
@@ -753,10 +749,10 @@ index 715a837d..5d42ec45 100644
        "read_failed",
        "changed",
 diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
-index fc22eb08..f9d4881a 100644
+index 0d16791f..5be52539 100644
 --- a/packages/contracts/src/orchestrationV2.ts
 +++ b/packages/contracts/src/orchestrationV2.ts
-@@ -3756,6 +3756,12 @@ export const OrchestrationV2Command = Schema.Union([
+@@ -3612,6 +3612,12 @@ export const OrchestrationV2Command = Schema.Union([
      commandId: CommandId,
      threadId: ThreadId,
    }),
@@ -769,7 +765,7 @@ index fc22eb08..f9d4881a 100644
    Schema.Struct({
      type: Schema.Literal("thread.guest-message.dismiss"),
      commandId: CommandId,
-@@ -4266,6 +4272,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
+@@ -4131,6 +4137,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
      shareId: GuestShareId,
      host: TrimmedNonEmptyString,
      expiresAt: IsoDateTime,
@@ -778,3 +774,57 @@ index fc22eb08..f9d4881a 100644
    }),
    Schema.Struct({
      type: Schema.Literal("thread.guest-share.redeem"),
+diff --git a/apps/server/src/guest/http.test.ts b/apps/server/src/guest/http.test.ts
+index 91d791bc..d8912ae9 100644
+--- a/apps/server/src/guest/http.test.ts
++++ b/apps/server/src/guest/http.test.ts
+@@ -33,6 +33,7 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+ import * as ManagedEndpointRuntime from "../cloud/ManagedEndpointRuntime.ts";
+ import * as RelayClientLedger from "../cloud/RelayClientLedger.ts";
+ import * as ServerConfig from "../config.ts";
++import * as DirectEndpoints from "../environment/DirectEndpoints.ts";
+ import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+ import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts";
+ import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
+@@ -118,6 +119,12 @@ const makeLayerGuest = () => {
+     Layer.provide(ProviderRegistry.layerEmpty),
+     Layer.provideMerge(ServerSettings.layerTest({ guestSharingEnabled: true })),
+     Layer.provide(layerConnect),
++    Layer.provide(
++      Layer.mock(DirectEndpoints.DirectEndpoints)({
++        resolveAvailable: () => Effect.succeed([]),
++        resolve: () => Effect.succeed([]),
++      }),
++    ),
+     Layer.provide(layerAnalytics),
+     Layer.provide(ServerSecretStore.layer),
+     Layer.provide(DocumentText.layer),
+diff --git a/apps/server/src/provider/AgentContextBudget.test.ts b/apps/server/src/provider/AgentContextBudget.test.ts
+index 413d1156..1bd5e064 100644
+--- a/apps/server/src/provider/AgentContextBudget.test.ts
++++ b/apps/server/src/provider/AgentContextBudget.test.ts
+@@ -23,6 +23,7 @@ import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
+ import * as CloudManagedEndpointRuntime from "../cloud/ManagedEndpointRuntime.ts";
+ import * as ServerConfig from "../config.ts";
+ import * as DeviceService from "../device/DeviceService.ts";
++import * as DirectEndpoints from "../environment/DirectEndpoints.ts";
+ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+ import * as EnvironmentThemeService from "../environmentTheme.ts";
+ import * as HomeWidgets from "../homeWidgets.ts";
+@@ -286,7 +287,15 @@ const layerVcsStatusAndTasks = Layer.mergeAll(
+   TaskFolders.layer,
+ ).pipe(Layer.provideMerge(layerGitWorkflow));
+ 
+-const layerRuntime = RuntimeLayer.layerProduction.pipe(Layer.provideMerge(layerVcsStatusAndTasks));
++const layerDirectEndpoints = Layer.mock(DirectEndpoints.DirectEndpoints)({
++  resolveAvailable: () => Effect.succeed([]),
++  resolve: () => Effect.succeed([]),
++});
++
++const layerRuntime = RuntimeLayer.layerProduction.pipe(
++  Layer.provideMerge(layerVcsStatusAndTasks),
++  Layer.provide(layerDirectEndpoints),
++);
+ 
+ const layerPeerCore = Layer.mergeAll(PeerLinks.layer, HandoffGit.layer).pipe(
+   Layer.provideMerge(layerRuntime),
