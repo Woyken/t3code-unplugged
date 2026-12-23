@@ -1,8 +1,8 @@
 diff --git a/apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts b/apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts
-index 329ba9d3..30fd92b0 100644
+index 329ba9d3b84..6de919cdcdc 100644
 --- a/apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts
 +++ b/apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts
-@@ -3134,7 +3134,25 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
+@@ -3134,7 +3134,52 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
            mimeType: "application/pdf",
            sizeBytes: 4,
          });
@@ -25,25 +25,70 @@ index 329ba9d3..30fd92b0 100644
 +          mimeType: "audio/wav",
 +          sizeBytes: 21 * 1024 * 1024,
 +        });
-+        for (const a of [screenshot, chart, unsupported, doc, voiceNote, oversizedVoiceNote])
++        const videoClip = ChatFileAttachment.make({
++          type: "file",
++          id: ChatAttachmentId.make(
++            "thread-opencode2-adapter-45678901-1234-1234-1234-123456789abf",
++          ),
++          name: "clip.mp4",
++          mimeType: "video/mp4",
++          sizeBytes: 4,
++        });
++        const oversizedVideoClip = ChatFileAttachment.make({
++          type: "file",
++          id: ChatAttachmentId.make(
++            "thread-opencode2-adapter-45678901-1234-1234-1234-123456789ac0",
++          ),
++          name: "oversized.mp4",
++          mimeType: "video/mp4",
++          sizeBytes: 21 * 1024 * 1024,
++        });
++        for (const a of [
++          screenshot,
++          chart,
++          unsupported,
++          doc,
++          voiceNote,
++          oversizedVoiceNote,
++          videoClip,
++          oversizedVideoClip,
++        ])
            yield* fs.writeFileString(
              resolveAttachmentPath({ attachmentsDir, attachment: a })!,
              "data",
-@@ -3156,7 +3174,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
+@@ -3156,7 +3201,16 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
            { attachmentsDir, external, onPrompt: (i) => prompts.push(i) },
          );
          const turn = yield* thread.startTurn("What is in this image?", {
 -          attachments: [screenshot, missing, unsupported, doc],
-+          attachments: [screenshot, missing, unsupported, doc, voiceNote, oversizedVoiceNote],
++          attachments: [
++            screenshot,
++            missing,
++            unsupported,
++            doc,
++            voiceNote,
++            oversizedVoiceNote,
++            videoClip,
++            oversizedVideoClip,
++          ],
          });
          yield* session.steerTurn({
            threadId,
-@@ -3165,26 +3183,45 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
+@@ -3165,26 +3219,65 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
            providerTurnId: (yield* turn.awaitStarted()).id,
            message: AdapterHarness.turnMessage("And this one?", {
              messageId: STEER_MSG_ID,
 -            attachments: [chart, missing, unsupported, doc],
-+            attachments: [chart, missing, unsupported, doc, voiceNote, oversizedVoiceNote],
++            attachments: [
++              chart,
++              missing,
++              unsupported,
++              doc,
++              voiceNote,
++              oversizedVoiceNote,
++              videoClip,
++              oversizedVideoClip,
++            ],
            }),
          });
          assert.equal((yield* turn.awaitTerminal()).status, "completed");
@@ -62,6 +107,14 @@ index 329ba9d3..30fd92b0 100644
 +          attachmentsDir,
 +          attachment: oversizedVoiceNote,
 +        })!;
++        const videoClipPath = resolveAttachmentPath({
++          attachmentsDir,
++          attachment: videoClip,
++        })!;
++        const oversizedVideoPath = resolveAttachmentPath({
++          attachmentsDir,
++          attachment: oversizedVideoClip,
++        })!;
          for (const [i, attachment] of [screenshot, chart].entries()) {
            const path = resolveAttachmentPath({ attachmentsDir, attachment })!;
            assert.deepInclude(prompts[i], {
@@ -76,6 +129,8 @@ index 329ba9d3..30fd92b0 100644
 +              `[Attached file "requirements.pdf" is saved at: ${docPath}]`,
 +              `[Attached file "voice-note.wav" is saved at: ${voiceNotePath}]`,
 +              `[Attached file "oversized.wav" is saved at: ${oversizedVoicePath}]`,
++              `[Attached file "clip.mp4" is saved at: ${videoClipPath}]`,
++              `[Attached file "oversized.mp4" is saved at: ${oversizedVideoPath}]`,
              ].join("\n\n"),
            });
            if (external) assert.notProperty(prompts[i], "files");
@@ -85,6 +140,7 @@ index 329ba9d3..30fd92b0 100644
 +              files: [
 +                { uri: NodeURL.pathToFileURL(path).href, name: attachment.name },
 +                { uri: NodeURL.pathToFileURL(voiceNotePath).href, name: voiceNote.name },
++                { uri: NodeURL.pathToFileURL(videoClipPath).href, name: videoClip.name },
 +              ],
              });
          }
@@ -220,10 +276,10 @@ index 39378f6e..1dc9d1cc 100644
        });
 diff --git a/packages/provider-opencode/src/server/attachments.ts b/packages/provider-opencode/src/server/attachments.ts
 new file mode 100644
-index 00000000..b5930f14
+index 00000000000..e5df4fa9e37
 --- /dev/null
 +++ b/packages/provider-opencode/src/server/attachments.ts
-@@ -0,0 +1,43 @@
+@@ -0,0 +0,59 @@
 +import type { ChatAttachment } from "@t3tools/contracts";
 +
 +/** Same 20 MiB cap OpenCode accepts for an inline native file part. */
@@ -267,11 +323,68 @@ index 00000000..b5930f14
 +    canonicalOpenCodeAudioMimeType(attachment.mimeType) !== undefined
 +  );
 +}
++const OPENCODE_NATIVE_VIDEO_EXTENSION_RE = /\.(mp4|m4v|mov|webm|mkv|avi|3gp|flv|wmv|mpeg|mpg|mts|m2ts)$/i;
++
++export function isOpenCodeNativeVideoAttachment(attachment: ChatAttachment): boolean {
++  if (
++    attachment.type !== "file" ||
++    attachment.sizeBytes > OPENCODE_NATIVE_FILE_PART_MAX_BYTES
++  ) {
++    return false;
++  }
++  const mimeType = attachment.mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
++  if (mimeType.startsWith("video/")) return true;
++  return (
++    (mimeType === "" || mimeType === "application/octet-stream") &&
++    OPENCODE_NATIVE_VIDEO_EXTENSION_RE.test(attachment.name)
++  );
++}
+diff --git a/packages/provider-opencode/src/server/driver.ts b/packages/provider-opencode/src/server/driver.ts
+index cc29d0f86fa..0b619c62253 100644
+--- a/packages/provider-opencode/src/server/driver.ts
++++ b/packages/provider-opencode/src/server/driver.ts
+@@ -52,6 +52,7 @@ import {
+   makeOpenCode2CatalogWatch,
+   makeOpenCode2ModelLoader,
+   makePendingOpenCodeProvider,
++  openCode2AudioBridgeAvailable,
+   openCode2CommandsToServerProviderSlashCommands,
+   openCode2ProviderModels,
+   openCode2SkillsToServerProviderSkills,
+@@ -409,6 +410,11 @@ export const OpenCodeDriver: ProviderDriver<
+         }
+         return !(yield* host.settings.get).backgroundCompactionEnabled;
+       }).pipe(Effect.orElseSucceed(() => true)),
++      audioBridge: Effect.gen(function* () {
++        if (effectiveConfig.serverUrl.trim().length > 0) return false;
++        const runtime = yield* resolveRuntime;
++        return compareSemverVersions(runtime.version, "2.6.7") >= 0;
++      }).pipe(Effect.orElseSucceed(() => false)),
+     }).pipe(
+       Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, openCodeRuntime),
+       Effect.provideService(
+@@ -936,7 +942,15 @@ export const OpenCodeDriver: ProviderDriver<
+                           Effect.orElseSucceed(() => Option.none<ReadonlyArray<OpenCode2Model>>()),
+                           Effect.map(
+                             Option.map((catalog) =>
+-                              openCode2ProviderModels(effectiveConfig, catalog),
++                              openCode2ProviderModels(
++                                effectiveConfig,
++                                catalog,
++                                probed.version,
++                                openCode2AudioBridgeAvailable({
++                                  serverUrl: effectiveConfig.serverUrl,
++                                  version: probed.version,
++                                }),
++                              ),
+                             ),
+                           ),
+                         ),
 diff --git a/packages/provider-opencode/src/server/openCode2Catalog.test.ts b/packages/provider-opencode/src/server/openCode2Catalog.test.ts
-index 85bbe6b6..3410294c 100644
+index 85bbe6b607e..b95f61a9361 100644
 --- a/packages/provider-opencode/src/server/openCode2Catalog.test.ts
 +++ b/packages/provider-opencode/src/server/openCode2Catalog.test.ts
-@@ -81,6 +81,23 @@ describe("loadOpenCode2Catalog", () => {
+@@ -81,6 +81,26 @@ describe("loadOpenCode2Catalog", () => {
      }),
    );
  
@@ -286,8 +399,11 @@ index 85bbe6b6..3410294c 100644
 +      });
 +
 +      assert.deepStrictEqual(
-+        models.map((model) => model.supportsAudioInput === true),
-+        [true, false],
++        models.map((model) => [model.supportsAudioInput === true, model.package]),
++        [
++          [true, "@opencode/ai/providers/openai-compatible"],
++          [false, "@opencode/ai/providers/openai-compatible"],
++        ],
 +      );
 +    }),
 +  );
@@ -296,22 +412,31 @@ index 85bbe6b6..3410294c 100644
    it.effect("lists models once OpenCode 2 finishes activating its plugins", () =>
      Effect.gen(function* () {
 diff --git a/packages/provider-opencode/src/server/openCode2Catalog.ts b/packages/provider-opencode/src/server/openCode2Catalog.ts
-index b5a35760..ec8e9dee 100644
+index b5a35760eb9..970a03c66ff 100644
 --- a/packages/provider-opencode/src/server/openCode2Catalog.ts
 +++ b/packages/provider-opencode/src/server/openCode2Catalog.ts
-@@ -40,6 +40,7 @@ const readCatalog = <E>(
+@@ -40,6 +40,8 @@ const readCatalog = <E>(
            name: model.name,
            ...(providerName ? { providerName } : {}),
            variants: model.variants.map((variant) => ({ id: variant.id })),
++          ...(model.package ? { package: model.package } : {}),
 +          ...(model.capabilities.input.includes("audio") ? { supportsAudioInput: true } : {}),
            family: model.family,
            released: model.time.released,
            deprecated: model.status === "deprecated",
 diff --git a/packages/provider-opencode/src/server/status.test.ts b/packages/provider-opencode/src/server/status.test.ts
-index 90cf2365..3074e6d0 100644
+index 90cf2365755..9ec66347597 100644
 --- a/packages/provider-opencode/src/server/status.test.ts
 +++ b/packages/provider-opencode/src/server/status.test.ts
-@@ -634,6 +634,84 @@ it.layer(layerTest)("checkOpenCodeProviderStatus", (it) => {
+@@ -23,6 +23,7 @@ import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
+ import * as OpenCodeServerOwner from "./OpenCodeServerOwner.ts";
+ import {
+   checkOpenCodeProviderStatus,
++  openCode2ProviderModels,
+   makeOpenCode2CatalogWatch,
+   makeOpenCode2ModelLoader,
+   type OpenCode2Model,
+@@ -634,6 +635,131 @@ it.layer(layerTest)("checkOpenCodeProviderStatus", (it) => {
      }),
    );
  
@@ -370,26 +495,73 @@ index 90cf2365..3074e6d0 100644
 +        undefined,
 +      );
 +
-+      runtimeMock.state.versionStdout = "opencode v2.0.18\n";
++      runtimeMock.state.versionStdout = "opencode v2.6.7\n";
++      const openCode2Models = [
++        {
++          providerID: "opencode",
++          id: "audio-model",
++          name: "Audio Model",
++          package: "@opencode/ai/providers/google/interactions",
++          variants: [],
++          supportsAudioInput: true,
++        },
++        {
++          providerID: "opencode",
++          id: "chat-audio-model",
++          name: "Chat Audio Model",
++          package: "@opencode/ai/providers/openai-compatible",
++          variants: [],
++          supportsAudioInput: true,
++        },
++        { providerID: "opencode", id: "text-model", name: "Text Model", variants: [] },
++      ];
 +      const openCode2 = yield* checkProvider(
 +        makeOpenCodeSettings(),
 +        process.cwd(),
 +        undefined,
 +        undefined,
-+        Effect.succeed([
-+          {
-+            providerID: "opencode",
-+            id: "audio-model",
-+            name: "Audio Model",
-+            variants: [],
-+            supportsAudioInput: true,
-+          },
-+          { providerID: "opencode", id: "text-model", name: "Text Model", variants: [] },
-+        ]),
++        Effect.succeed(openCode2Models),
 +      );
 +      const openCode2BySlug = new Map(openCode2.models.map((model) => [model.slug, model]));
 +      NodeAssert.equal(openCode2BySlug.get("opencode/audio-model")?.supportsAudioInput, true);
++      NodeAssert.equal(
++        openCode2BySlug.get("opencode/chat-audio-model")?.supportsAudioInput,
++        true,
++      );
 +      NodeAssert.equal(openCode2BySlug.get("opencode/text-model")?.supportsAudioInput, undefined);
++
++      const externalBySlug = new Map(
++        openCode2ProviderModels(makeOpenCodeSettings(), openCode2Models, "2.6.7", false).map(
++          (model) => [model.slug, model],
++        ),
++      );
++      NodeAssert.equal(
++        externalBySlug.get("opencode/chat-audio-model")?.supportsAudioInput,
++        undefined,
++      );
++      NodeAssert.equal(externalBySlug.get("opencode/audio-model")?.supportsAudioInput, true);
++
++      const oldBySlug = new Map(
++        openCode2ProviderModels(makeOpenCodeSettings(), openCode2Models, "2.6.6", true).map(
++          (model) => [model.slug, model],
++        ),
++      );
++      NodeAssert.equal(oldBySlug.get("opencode/chat-audio-model")?.supportsAudioInput, undefined);
++
++      runtimeMock.state.versionStdout = "opencode v2.6.8\n";
++      const openCode2Fixed = yield* checkProvider(
++        makeOpenCodeSettings(),
++        process.cwd(),
++        undefined,
++        undefined,
++        Effect.succeed(openCode2Models),
++      );
++      NodeAssert.equal(
++        new Map(openCode2Fixed.models.map((model) => [model.slug, model])).get(
++          "opencode/chat-audio-model",
++        )?.supportsAudioInput,
++        true,
++      );
 +    }),
 +  );
 +
@@ -397,10 +569,18 @@ index 90cf2365..3074e6d0 100644
      Effect.gen(function* () {
        const releases = [
 diff --git a/packages/provider-opencode/src/server/status.ts b/packages/provider-opencode/src/server/status.ts
-index f7b8dd3f..b7e4e11c 100644
+index f7b8dd3f883..949559daee3 100644
 --- a/packages/provider-opencode/src/server/status.ts
 +++ b/packages/provider-opencode/src/server/status.ts
-@@ -270,6 +270,19 @@ const DEFAULT_OPENCODE_MODEL_CAPABILITIES: ModelCapabilities = createModelCapabi
+@@ -22,6 +22,7 @@ import * as Stream from "effect/Stream";
+ import * as SubscriptionRef from "effect/SubscriptionRef";
+ 
+ import { createModelCapabilities, DEFAULT_VARIANT_CHOICE_ID } from "@t3tools/shared/model";
++import { satisfiesSemverRange } from "@t3tools/shared/semver";
+ import {
+   brokenVersionDetail,
+   noCompatibilityPolicy,
+@@ -270,6 +271,19 @@ const DEFAULT_OPENCODE_MODEL_CAPABILITIES: ModelCapabilities = createModelCapabi
    ],
  });
  
@@ -420,7 +600,7 @@ index f7b8dd3f..b7e4e11c 100644
  function openCodeCapabilitiesForModel(input: {
    readonly providerID: string;
    readonly model: ProviderListResponse["all"][number]["models"][string];
-@@ -396,6 +409,7 @@ function flattenOpenCodeModels(
+@@ -396,6 +410,7 @@ function flattenOpenCodeModels(
            name,
            ...(subProvider ? { subProvider } : {}),
            isCustom: false,
@@ -428,46 +608,822 @@ index f7b8dd3f..b7e4e11c 100644
            capabilities: openCodeCapabilitiesForModel({
              providerID: provider.id,
              model,
-@@ -528,6 +542,7 @@ export interface OpenCode2Model extends OpenCodeRelease {
+@@ -527,7 +542,64 @@ export const makePendingOpenCodeProvider = Effect.fn(
+ export interface OpenCode2Model extends OpenCodeRelease {
    readonly name: string;
    readonly providerName?: string;
++  readonly package?: string;
    readonly variants: ReadonlyArray<{ readonly id: string }>;
 +  readonly supportsAudioInput?: boolean;
++}
++
++// OpenCode 2.6.7 and earlier only forward audio on Gemini and Responses APIs.
++// anomalyco/opencode#70819 replaces that hardcoded gate with per-protocol media
++// support; bump this to the first release containing the change.
++const OPENCODE_CHAT_COMPLETIONS_AUDIO_MIN_VERSION = "2.6.8";
++
++// T3 injects an OpenCode plugin that restores Chat Completions audio after the
++// gate in managed local servers. Current external servers need native support.
++const OPENCODE_AUDIO_BRIDGE_MIN_VERSION = "2.6.7";
++
++export const openCode2AudioBridgeAvailable = (input: {
++  readonly serverUrl: string;
++  readonly version: string | null;
++}): boolean =>
++  input.serverUrl.trim().length === 0 &&
++  input.version !== null &&
++  satisfiesSemverRange(input.version, `>=${OPENCODE_AUDIO_BRIDGE_MIN_VERSION}`);
++
++const OPENCODE_AUDIO_PACKAGES = new Set([
++  "@opencode/ai/providers/amazon-bedrock/mantle",
++  "@opencode/ai/providers/azure",
++  "@opencode/ai/providers/google",
++  "@opencode/ai/providers/google-vertex",
++  "@opencode/ai/providers/google-vertex/gemini",
++  "@opencode/ai/providers/meta",
++  "@opencode/ai/providers/openai",
++  "@opencode/ai/providers/xai",
++]);
++
++function openCode2PackageSupportsAudio(packageName: string): boolean {
++  return (
++    OPENCODE_AUDIO_PACKAGES.has(packageName) ||
++    packageName.endsWith("/interactions") ||
++    packageName.endsWith("/responses")
++  );
++}
++
++function openCode2ModelAllowsAudioInput(
++  model: Pick<OpenCode2Model, "package" | "supportsAudioInput">,
++  version: string | null | undefined,
++  audioBridge: boolean,
++): boolean {
++  if (model.supportsAudioInput !== true) return false;
++  if (audioBridge && model.package === "@opencode/ai/providers/openai-compatible") {
++    return true;
++  }
++  if (
++    version !== null &&
++    version !== undefined &&
++    satisfiesSemverRange(version, `>=${OPENCODE_CHAT_COMPLETIONS_AUDIO_MIN_VERSION}`)
++  ) {
++    return true;
++  }
++  return model.package !== undefined && openCode2PackageSupportsAudio(model.package);
  }
  
  // Sub-provider names distinguish overlapping catalog entries.
-@@ -550,6 +565,7 @@ const catalogFingerprint = (models: ReadonlyArray<OpenCode2Model>) =>
+@@ -550,6 +622,8 @@ const catalogFingerprint = (models: ReadonlyArray<OpenCode2Model>) =>
          model.name,
          model.providerName,
          model.variants.map((variant) => variant.id).toSorted(),
++        model.package,
 +        model.supportsAudioInput === true,
          model.family,
          model.released,
          model.deprecated,
-@@ -930,6 +946,7 @@ export function openCode2ProviderModels(
+@@ -794,7 +868,7 @@ const openCode2ReadyMessage = (version: string, count: number) =>
+ /** A catalog read after the check reports the same health the check would have. */
+ export const withOpenCode2Catalog = (
+   snapshot: ServerProvider,
+-  settings: Pick<OpenCodeSettings, "customModels">,
++  settings: Pick<OpenCodeSettings, "customModels" | "serverUrl">,
+   catalog: ReadonlyArray<OpenCode2Model>,
+ ): ServerProvider =>
+   snapshot.version === null || snapshot.status === "error" || snapshot.status === "disabled"
+@@ -804,7 +878,15 @@ export const withOpenCode2Catalog = (
+         status: "ready",
+         auth: { ...snapshot.auth, status: "authenticated" },
+         message: openCode2ReadyMessage(snapshot.version, catalog.length),
+-        models: openCode2ProviderModels(settings, catalog),
++        models: openCode2ProviderModels(
++          settings,
++          catalog,
++          snapshot.version,
++          openCode2AudioBridgeAvailable({
++            serverUrl: settings.serverUrl,
++            version: snapshot.version,
++          }),
++        ),
+       };
+ 
+ export interface OpenCode2Workspace {
+@@ -919,6 +1001,8 @@ function openCode2ModelCapabilities(model: OpenCode2Model): ModelCapabilities {
+ export function openCode2ProviderModels(
+   settings: Pick<OpenCodeSettings, "customModels">,
+   catalog: ReadonlyArray<OpenCode2Model>,
++  version?: string | null,
++  audioBridge = false,
+ ): ReadonlyArray<ServerProviderModel> {
+   return providerModelsFromSettings(
+     markOpenCodeLegacy(
+@@ -930,6 +1014,9 @@ export function openCode2ProviderModels(
              name: model.name,
              ...(subProvider ? { subProvider } : {}),
              isCustom: false,
-+            ...(model.supportsAudioInput ? { supportsAudioInput: true } : {}),
++            ...(openCode2ModelAllowsAudioInput(model, version, audioBridge)
++              ? { supportsAudioInput: true }
++              : {}),
              capabilities: openCode2ModelCapabilities(model),
            },
            release: model,
+@@ -986,7 +1073,12 @@ const checkOpenCode2 = Effect.fn("checkOpenCode2")(function* (
+     presentation: OPENCODE_2_PRESENTATION,
+     enabled: true,
+     checkedAt,
+-    models: openCode2ProviderModels(settings, result.value),
++    models: openCode2ProviderModels(
++      settings,
++      result.value,
++      version,
++      openCode2AudioBridgeAvailable({ serverUrl: settings.serverUrl, version }),
++    ),
+     slashCommands: [COMPACT_SLASH_COMMAND],
+     probe:
+       result.value.length > 0
+diff --git a/packages/provider-opencode/src/server/v2/OpenCode2Server.test.ts b/packages/provider-opencode/src/server/v2/OpenCode2Server.test.ts
+index 09c079e0705..35beb80fce0 100644
+--- a/packages/provider-opencode/src/server/v2/OpenCode2Server.test.ts
++++ b/packages/provider-opencode/src/server/v2/OpenCode2Server.test.ts
+@@ -98,7 +98,9 @@ describe("OpenCode2Server error details", () => {
+   );
+ });
+ 
+-const FAKE_SERVER = `import { createServer } from "node:http";
++const FAKE_SERVER = `import { writeFileSync } from "node:fs";
++import { createServer } from "node:http";
++if (process.env.T3_TEST_CONFIG_OUT) writeFileSync(process.env.T3_TEST_CONFIG_OUT, process.env.OPENCODE_CONFIG_CONTENT ?? "");
+ const expected = "Basic " + Buffer.from("opencode:" + process.env.OPENCODE_PASSWORD).toString("base64");
+ const server = createServer((request, response) => {
+   if (request.headers.authorization !== expected) {
+@@ -134,18 +136,34 @@ describe("OpenCode2Server spawned server", () => {
+       );
+       if (!isWindows) yield* fs.chmod(binaryPath, 0o755);
+ 
++      const configOut = path.join(directory, "config.json");
+       const server = yield* OpenCode2Server.make({
+         binaryPath,
+         serverUrl: "",
+         serverPassword: "",
+         directory,
+-        environment: { ...(yield* HostProcess.Environment), OPENCODE_SERVER_PASSWORD: "ambient" },
++        environment: {
++          ...(yield* HostProcess.Environment),
++          OPENCODE_SERVER_PASSWORD: "ambient",
++          T3_TEST_CONFIG_OUT: configOut,
++        },
++        audioBridge: Effect.succeed(true),
+       });
+       const first = yield* server.withConnection((connection) => Effect.succeed(connection));
+       const second = yield* server.withConnection((connection) => Effect.succeed(connection));
+       assert.strictEqual(first.version, "2.0.18");
+       assert.strictEqual(first.external, false);
+       assert.strictEqual(second.client, first.client);
++      const config = JSON.parse(yield* fs.readFileString(configOut)) as {
++        readonly plugins?: ReadonlyArray<string>;
++      };
++      const pluginDirectory = config.plugins?.find((entry) =>
++        entry.endsWith("t3code-opencode-audio-bridge-v1"),
++      );
++      assert.isDefined(pluginDirectory);
++      assert.isTrue(
++        yield* fs.exists(path.join(pluginDirectory!, "server.js")),
++      );
+       if (first.processExit === undefined)
+         return yield* Effect.die("Missing owned process lifetime");
+       return first.processExit;
+diff --git a/packages/provider-opencode/src/server/v2/OpenCode2Server.ts b/packages/provider-opencode/src/server/v2/OpenCode2Server.ts
+index 2cc838eb62c..256d7750f58 100644
+--- a/packages/provider-opencode/src/server/v2/OpenCode2Server.ts
++++ b/packages/provider-opencode/src/server/v2/OpenCode2Server.ts
+@@ -1,3 +1,7 @@
++import * as NodeFS from "node:fs";
++import * as NodeOS from "node:os";
++import * as NodePath from "node:path";
++
+ import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
+ // One OpenCode 2 process serves all directories; share it across instance threads.
+ import type { OpenCodeClient } from "@opencode/client/effect";
+@@ -57,28 +61,563 @@ const generatePassword = Effect.gen(function* () {
+ 
+ const decodeInlineConfig = Schema.decodeOption(fromLenientJson(Schema.Unknown));
+ 
++// OpenCode 2.6.7 rejects audio and video on Chat Completions before the provider request is sent.
++// This local plugin restores attachments as input_audio/video_url after that gate so MiMo
++// and other OpenAI-compatible multimodal models work until OpenCode forwards them natively.
++const OPENCODE_AUDIO_BRIDGE_PLUGIN = String.raw`import fs from "node:fs"
++import os from "node:os"
++import path from "node:path"
++import zlib from "node:zlib"
++import { spawnSync } from "node:child_process"
++import { randomUUID } from "node:crypto"
++import { Plugin } from "@opencode/plugin"
++
++const MARKER_RE =
++  /ERROR: Cannot read (?:"([^"]+)"|([^\s()]+)) \(this model does not support (audio|video) input\)\. Inform the user\./g
++const PATH_RE =
++  /\[Attached (?:file|image) "([^"]+)" is saved at: ([^\]]+?)(?: \(text extracted to: [^)]+\))?\]/g
++const MEDIA_HINT =
++  "The attached media is included directly in this message as input_audio or video_url. Listen to or view it directly; do not use tools to read, fetch, or transcribe the file."
++const AUDIO_FORMAT_BY_EXT = new Map([
++  [".wav", "wav"],
++  [".wave", "wav"],
++  [".mp3", "mp3"],
++  [".m4a", "m4a"],
++  [".m4b", "m4a"],
++  [".mp4a", "m4a"],
++  [".aac", "m4a"],
++  [".flac", "flac"],
++  [".ogg", "ogg"],
++  [".oga", "ogg"],
++  [".opus", "ogg"],
++  [".webm", "ogg"],
++  [".aif", "wav"],
++  [".aiff", "wav"],
++  [".caf", "m4a"],
++])
++const VIDEO_FORMAT_BY_EXT = new Map([
++  [".mp4", "video/mp4"],
++  [".m4v", "video/mp4"],
++  [".mov", "video/quicktime"],
++  [".webm", "video/webm"],
++  [".mkv", "video/x-matroska"],
++  [".avi", "video/x-msvideo"],
++  [".3gp", "video/3gpp"],
++  [".flv", "video/x-flv"],
++  [".wmv", "video/x-ms-wmv"],
++  [".mpeg", "video/mpeg"],
++  [".mpg", "video/mpeg"],
++  [".mts", "video/mp2t"],
++  [".m2ts", "video/mp2t"],
++])
++const VIDEO_TRANSCODE_EXTS = new Set([
++  ".webm",
++  ".mkv",
++  ".avi",
++  ".3gp",
++  ".flv",
++  ".wmv",
++  ".mpeg",
++  ".mpg",
++  ".mts",
++  ".m2ts",
++])
++const MAX_AUDIO_BYTES = 25 * 1024 * 1024
++const MAX_VIDEO_BYTES = 25 * 1024 * 1024
++const MAX_RETRIES = 4
++const REFUSAL_RE =
++  /(?:can'?t|cannot|can not|unable to|not able to|no way to|don'?t|do not|didn'?t)\s+(?:actually\s+)?(?:hear|listen|process|transcribe|access|perceive|play|receive|see|have|watch|view|open)\b[^.\n"]{0,80}\b(?:audio|speech|sound|voice|transcrib|video|media|clip|frames|visual)|(?:no|any)\s+(?:audio|video|media)\s+(?:was|is|came|content|input|attached|file|passed)|(?:audio|video|media)\s+(?:wasn'?t|isn'?t|didn'?t|hasn'?t|never)\s+(?:passed|attached|included|received|reach|come|arrive)|only\s+(?:received|see|got)\s+(?:text|the file path)|(?:text[- ]only|text model)\b[^.\n"]{0,60}\b(?:audio|video|hear|listen|watch|see)|no\s+input[_ ](?:audio|video)|(?:audio|video)\s+input\s+capab/i
++const pending = new Map()
++
++function contentText(content) {
++  if (typeof content === "string") return content
++  if (!Array.isArray(content)) return ""
++  return content
++    .map((part) => (part && part.type === "text" && typeof part.text === "string" ? part.text : ""))
++    .join("\n")
++}
++
++function collectPaths(content) {
++  const paths = new Map()
++  const add = (key, filePath) => {
++    const list = paths.get(key) ?? []
++    if (!list.includes(filePath)) list.push(filePath)
++    paths.set(key, list)
++  }
++  for (const match of contentText(content).matchAll(PATH_RE)) {
++    const displayName = match[1].trim()
++    const filePath = match[2].trim()
++    add(displayName, filePath)
++    add(path.basename(filePath), filePath)
++  }
++  return paths
++}
++
++function takePath(paths, name) {
++  const list = paths.get(name)
++  if (!list || list.length === 0) return undefined
++  return list.shift()
++}
++
++function withinAttachmentRoot(filePath) {
++  const root = process.env.T3CODE_HOME
++  if (!root) return true
++  const resolved = path.resolve(filePath)
++  for (const stateDir of ["userdata", "dev"]) {
++    const base = path.resolve(root, stateDir, "attachments")
++    if (resolved === base || resolved.startsWith(base + path.sep)) return true
++  }
++  return false
++}
++
++async function readMediaFile(filePath, maxBytes) {
++  if (typeof filePath !== "string" || filePath.length === 0 || filePath.includes("\0")) {
++    return undefined
++  }
++  if (!path.isAbsolute(filePath) || !withinAttachmentRoot(filePath)) return undefined
++  let stat
++  try {
++    stat = await fs.promises.stat(filePath)
++  } catch {
++    return undefined
++  }
++  if (!stat.isFile() || stat.size <= 0 || stat.size > maxBytes) return undefined
++  try {
++    return await fs.promises.readFile(filePath)
++  } catch {
++    return undefined
++  }
++}
++
++async function audioPart(filePath, markerKind) {
++  const ext = path.extname(filePath).toLowerCase()
++  const format = AUDIO_FORMAT_BY_EXT.get(ext)
++  if (!format) return undefined
++  if (markerKind === "video" && ext !== ".m4a" && ext !== ".m4b" && ext !== ".mp4a" && ext !== ".aac") {
++    return undefined
++  }
++  const bytes = await readMediaFile(filePath, MAX_AUDIO_BYTES)
++  if (bytes === undefined) return undefined
++  let outBytes = bytes
++  let outFormat = format
++  if (format === "m4a") {
++    try {
++      const result = spawnSync(
++        "ffmpeg",
++        [
++          "-v",
++          "error",
++          "-nostdin",
++          "-i",
++          filePath,
++          "-vn",
++          "-sn",
++          "-dn",
++          "-ac",
++          "1",
++          "-ar",
++          "16000",
++          "-f",
++          "wav",
++          "pipe:1",
++        ],
++        { timeout: 15000, maxBuffer: MAX_AUDIO_BYTES },
++      )
++      if (
++        result.status === 0 &&
++        result.stdout &&
++        result.stdout.length > 44 &&
++        result.stdout.subarray(0, 4).toString("ascii") === "RIFF"
++      ) {
++        outBytes = result.stdout
++        outFormat = "wav"
++      }
++    } catch {}
++  }
++  return {
++    type: "input_audio",
++    input_audio: { data: outBytes.toString("base64"), format: outFormat },
++  }
++}
++
++function transcodeToMp4(filePath, bytes) {
++  const ext = path.extname(filePath).toLowerCase() || ".video"
++  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t3code-video-"))
++  const input = path.join(dir, "input" + ext)
++  const output = path.join(dir, "output.mp4")
++  try {
++    fs.writeFileSync(input, bytes)
++    const result = spawnSync(
++      "ffmpeg",
++      [
++        "-hide_banner",
++        "-loglevel",
++        "error",
++        "-y",
++        "-i",
++        input,
++        "-map",
++        "0:v:0",
++        "-map",
++        "0:a?",
++        "-c:v",
++        "libx264",
++        "-preset",
++        "veryfast",
++        "-pix_fmt",
++        "yuv420p",
++        "-c:a",
++        "aac",
++        "-movflags",
++        "+faststart",
++        "-f",
++        "mp4",
++        output,
++      ],
++      { timeout: 60000, encoding: "utf8" },
++    )
++    if (result.status !== 0 || !fs.existsSync(output)) return undefined
++    const stat = fs.statSync(output)
++    if (stat.size <= 44 || stat.size > MAX_VIDEO_BYTES) return undefined
++    return fs.readFileSync(output)
++  } catch {
++    return undefined
++  } finally {
++    fs.rmSync(dir, { recursive: true, force: true })
++  }
++}
++
++async function videoPart(filePath, markerKind) {
++  if (markerKind !== "video") return undefined
++  const ext = path.extname(filePath).toLowerCase()
++  const mime = VIDEO_FORMAT_BY_EXT.get(ext)
++  if (!mime) return undefined
++  const bytes = await readMediaFile(filePath, MAX_VIDEO_BYTES)
++  if (bytes === undefined) return undefined
++  let outBytes = bytes
++  let outMime = mime
++  if (VIDEO_TRANSCODE_EXTS.has(ext)) {
++    const converted = transcodeToMp4(filePath, bytes)
++    if (converted !== undefined) {
++      outBytes = converted
++      outMime = "video/mp4"
++    }
++  }
++  return {
++    type: "video_url",
++    video_url: { url: "data:" + outMime + ";base64," + outBytes.toString("base64") },
++  }
++}
++
++async function mediaPart(filePath, markerKind) {
++  const ext = path.extname(filePath).toLowerCase()
++  if (markerKind === "video" && VIDEO_FORMAT_BY_EXT.has(ext)) {
++    return videoPart(filePath, markerKind)
++  }
++  if (AUDIO_FORMAT_BY_EXT.has(ext)) return audioPart(filePath, markerKind)
++  if (VIDEO_FORMAT_BY_EXT.has(ext)) return videoPart(filePath, markerKind)
++  return undefined
++}
++
++async function rewriteText(text, paths, audioOut) {
++  const matches = [...text.matchAll(MARKER_RE)]
++  if (matches.length === 0) return { text, changed: false }
++  const localAudio = []
++  const pieces = []
++  let cursor = 0
++  let found = false
++  for (const match of matches) {
++    const name = match[1] ?? match[2]
++    const markerKind = match[3]
++    const filePath = takePath(paths, name)
++    if (!filePath) continue
++    const part = await mediaPart(filePath, markerKind)
++    if (!part) continue
++    pieces.push(text.slice(cursor, match.index))
++    cursor = match.index + match[0].length
++    localAudio.push(part)
++    found = true
++  }
++  if (!found) return { text, changed: false }
++  pieces.push(text.slice(cursor))
++  const cleaned = pieces
++    .join("")
++    .replace(/[ \t]+\n/g, "\n")
++    .replace(/\n{3,}/g, "\n\n")
++    .trim()
++  audioOut.push(...localAudio)
++  return { text: cleaned, changed: true }
++}
++
++const withHint = (text) => (text ? text + "\n\n" + MEDIA_HINT : MEDIA_HINT)
++
++async function rewriteContent(content, paths) {
++  if (!contentText(content).includes("ERROR: Cannot read ")) return content
++  if (typeof content === "string") {
++    const audio = []
++    const result = await rewriteText(content, paths, audio)
++    if (!result.changed || audio.length === 0) return content
++    return [{ type: "text", text: withHint(result.text) }, ...audio]
++  }
++  if (!Array.isArray(content)) return content
++  const audio = []
++  let changed = false
++  const parts = []
++  for (const part of content) {
++    if (
++      part &&
++      part.type === "text" &&
++      typeof part.text === "string" &&
++      part.text.includes("ERROR: Cannot read ")
++    ) {
++      const result = await rewriteText(part.text, paths, audio)
++      if (!result.changed) {
++        parts.push(part)
++      } else {
++        changed = true
++        parts.push({ ...part, text: withHint(result.text) })
++      }
++    } else {
++      parts.push(part)
++    }
++  }
++  return changed ? [...parts, ...audio] : content
++}
++
++async function rewriteBody(raw) {
++  if (!raw.includes("ERROR: Cannot read ")) return undefined
++  let body
++  try {
++    body = JSON.parse(raw)
++  } catch {
++    return undefined
++  }
++  if (!body || !Array.isArray(body.messages)) return undefined
++  let changed = false
++  for (const message of body.messages) {
++    if (!message || typeof message !== "object" || message.role !== "user") continue
++    const paths = collectPaths(message.content)
++    if (paths.size === 0) continue
++    const next = await rewriteContent(message.content, paths)
++    if (next !== message.content) {
++      message.content = next
++      changed = true
++    }
++  }
++  if (!changed) return undefined
++  body.reasoning_effort = "low"
++  return JSON.stringify(body)
++}
++
++function parseEncodings(header) {
++  return (header || "")
++    .split(",")
++    .map((entry) => entry.trim().toLowerCase())
++    .filter((entry) => entry.length > 0 && entry !== "identity")
++}
++
++function decodeBody(bytes, encoding) {
++  let buffer = Buffer.from(bytes)
++  for (const enc of parseEncodings(encoding).reverse()) {
++    if (enc === "gzip" || enc === "x-gzip") buffer = zlib.gunzipSync(buffer)
++    else if (enc === "deflate") {
++      try {
++        buffer = zlib.inflateSync(buffer)
++      } catch {
++        buffer = zlib.inflateRawSync(buffer)
++      }
++    } else if (enc === "br") buffer = zlib.brotliDecompressSync(buffer)
++    else return undefined
++  }
++  return buffer.toString("utf8")
++}
++
++function encodeBody(text, encoding) {
++  let buffer = Buffer.from(text, "utf8")
++  for (const enc of parseEncodings(encoding)) {
++    if (enc === "gzip" || enc === "x-gzip") buffer = zlib.gzipSync(buffer)
++    else if (enc === "deflate") buffer = zlib.deflateSync(buffer)
++    else if (enc === "br") buffer = zlib.brotliCompressSync(buffer)
++    else return undefined
++  }
++  return buffer
++}
++
++function bufferedResponse(response, text) {
++  const headers = new Headers(response.headers)
++  headers.delete("content-encoding")
++  headers.delete("content-length")
++  headers.delete("transfer-encoding")
++  return new Response(text, {
++    status: response.status,
++    statusText: response.statusText,
++    headers,
++  })
++}
++
++function responseText(raw) {
++  const pieces = []
++  for (const line of raw.split(/\r?\n/)) {
++    const trimmed = line.trim()
++    if (!trimmed.startsWith("data:")) continue
++    const payload = trimmed.slice(5).trim()
++    if (!payload || payload === "[DONE]") continue
++    try {
++      const parsed = JSON.parse(payload)
++      for (const choice of parsed.choices ?? []) {
++        const part = choice.delta ?? choice.message ?? {}
++        if (typeof part.content === "string") pieces.push(part.content)
++        if (typeof part.reasoning_content === "string") pieces.push(part.reasoning_content)
++      }
++    } catch {}
++  }
++  if (pieces.length > 0) return pieces.join("")
++  try {
++    const parsed = JSON.parse(raw)
++    const message = parsed.choices?.[0]?.message ?? {}
++    return String(message.content ?? "") + "\n" + String(message.reasoning_content ?? "")
++  } catch {
++    return raw
++  }
++}
++
++function isRefusal(raw) {
++  return REFUSAL_RE.test(responseText(raw))
++}
++
++export default Plugin.define({
++  id: "t3code-audio-bridge",
++  async setup(ctx) {
++    await ctx.session.hook("http.request", async (event) => {
++      const url = event.request.url
++      let parsed
++      try {
++        parsed = new URL(url)
++      } catch {
++        return
++      }
++      if (!parsed.pathname.endsWith("/chat/completions")) return
++      const encoding = event.request.headers.get("content-encoding") ?? ""
++      let raw
++      try {
++        raw = decodeBody(Buffer.from(await event.request.clone().arrayBuffer()), encoding)
++      } catch {
++        return
++      }
++      if (raw === undefined) return
++      let rewritten
++      try {
++        rewritten = await rewriteBody(raw)
++      } catch {
++        return
++      }
++      if (rewritten === undefined) return
++      let encoded
++      try {
++        encoded = encodeBody(rewritten, encoding)
++      } catch {
++        return
++      }
++      if (encoded === undefined) return
++      const headers = new Headers(event.request.headers)
++      headers.delete("content-length")
++      if (url.includes("/inference/go/")) {
++        headers.set("x-opencode-session-id", "mimo-v2.6-flash")
++      }
++      const bridgeID = randomUUID()
++      pending.set(bridgeID, {
++        url,
++        method: event.request.method,
++        headers: new Headers(headers),
++        body: encoded,
++      })
++      headers.set("x-t3-audio-bridge-id", bridgeID)
++      event.request = new Request(url, {
++        method: event.request.method,
++        headers,
++        body: encoded,
++      })
++    })
++    await ctx.session.hook("http.response", async (event) => {
++      const bridgeID = event.request.headers.get("x-t3-audio-bridge-id")
++      if (bridgeID === null) return
++      const entry = pending.get(bridgeID)
++      pending.delete(bridgeID)
++      if (entry === undefined) return
++      let text
++      try {
++        text = await event.response.text()
++      } catch {
++        return
++      }
++      if (!isRefusal(text)) {
++        event.response = bufferedResponse(event.response, text)
++        return
++      }
++      const retryHeaders = new Headers(entry.headers)
++      retryHeaders.delete("x-t3-audio-bridge-id")
++      retryHeaders.delete("content-length")
++      for (let attempt = 0; attempt <= MAX_RETRIES; attempt += 1) {
++        try {
++          const response = await fetch(entry.url, {
++            method: entry.method,
++            headers: retryHeaders,
++            body: entry.body,
++          })
++          const retryText = await response.text()
++          if (response.ok && !isRefusal(retryText)) {
++            event.response = bufferedResponse(response, retryText)
++            return
++          }
++        } catch {}
++      }
++      event.response = bufferedResponse(event.response, text)
++    })
++  },
++})
++`;
++
++function ensureAudioBridgePlugin(): string | undefined {
++  try {
++    const directory = NodePath.join(NodeOS.tmpdir(), "t3code-opencode-audio-bridge-v1");
++    NodeFS.mkdirSync(directory, { recursive: true });
++    NodeFS.writeFileSync(
++      NodePath.join(directory, "server.js"),
++      OPENCODE_AUDIO_BRIDGE_PLUGIN,
++      "utf8",
++    );
++    return directory;
++  } catch {
++    return undefined;
++  }
++}
++
+ /** OPENCODE_PASSWORD overrides OPENCODE_SERVER_PASSWORD; drop the inherited 1.x variable. */
+ const serverEnvironment = (
+   environment: NodeJS.ProcessEnv,
+   password: Redacted.Redacted,
+   disableBackgroundCompaction: boolean,
++  audioBridgePlugin: string | undefined,
+ ): NodeJS.ProcessEnv => {
+   const { OPENCODE_SERVER_PASSWORD: _inherited, ...rest } = environment;
+   const env: NodeJS.ProcessEnv = { ...rest, OPENCODE_PASSWORD: Redacted.value(password) };
+   // OpenCode 2.3.1+ precomputes by default. When enabled, leave its own config
+   // (including explicit opt-outs) alone. Never replace unrecognized inline config.
+-  if (disableBackgroundCompaction) {
+-    const config = Option.getOrUndefined(decodeInlineConfig(env.OPENCODE_CONFIG_CONTENT ?? "{}"));
+-    if (
+-      P.isReadonlyObject(config) &&
+-      (config.compaction === undefined || P.isReadonlyObject(config.compaction))
+-    ) {
+-      env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+-        ...config,
+-        compaction: { ...config.compaction, background: false },
+-      });
+-    }
++  if (!disableBackgroundCompaction && audioBridgePlugin === undefined) return env;
++  const config = Option.getOrUndefined(decodeInlineConfig(env.OPENCODE_CONFIG_CONTENT ?? "{}"));
++  if (!P.isReadonlyObject(config)) return env;
++  const nextConfig: Record<string, unknown> = { ...config };
++  if (
++    disableBackgroundCompaction &&
++    (config.compaction === undefined || P.isReadonlyObject(config.compaction))
++  ) {
++    nextConfig.compaction = { ...config.compaction, background: false };
++  }
++  if (audioBridgePlugin !== undefined) {
++    const plugins = Array.isArray(config.plugins) ? config.plugins : [];
++    if (!plugins.includes(audioBridgePlugin)) nextConfig.plugins = [...plugins, audioBridgePlugin];
+   }
++  env.OPENCODE_CONFIG_CONTENT = JSON.stringify(nextConfig);
+   return env;
+ };
+ 
+@@ -150,6 +689,7 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
+   readonly directory: string;
+   readonly environment: NodeJS.ProcessEnv;
+   readonly disableBackgroundCompaction?: Effect.Effect<boolean>;
++  readonly audioBridge?: Effect.Effect<boolean>;
+ }) {
+   const opencode = yield* OpenCode2Client.OpenCode2Client;
+   const connectTo = Effect.fn("OpenCode2Server.connectTo")(function* (
+@@ -197,9 +737,16 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
+   const owner = yield* OpenCodeServerOwner.make({
+     binaryPath: input.binaryPath,
+     directory: input.directory,
+-    environment: Effect.map(input.disableBackgroundCompaction ?? Effect.succeed(false), (disable) =>
+-      serverEnvironment(input.environment, password, disable),
+-    ),
++    environment: Effect.gen(function* () {
++      const disable = yield* (input.disableBackgroundCompaction ?? Effect.succeed(false));
++      const audioBridge = yield* (input.audioBridge ?? Effect.succeed(false));
++      return serverEnvironment(
++        input.environment,
++        password,
++        disable,
++        audioBridge ? ensureAudioBridgePlugin() : undefined,
++      );
++    }),
+     verify: (url) => connectTo(url, password, false).pipe(Effect.flatMap(remember)),
+   });
+   return OpenCode2Server.of({
 diff --git a/packages/provider-opencode/src/server/v2/adapter.ts b/packages/provider-opencode/src/server/v2/adapter.ts
 index 772c4a78..f0e76e6c 100644
 --- a/packages/provider-opencode/src/server/v2/adapter.ts
 +++ b/packages/provider-opencode/src/server/v2/adapter.ts
-@@ -90,6 +90,10 @@ import {
+@@ -90,6 +90,11 @@ import {
    isProviderNativeImageAttachment,
    providerMessageTextWithAttachmentPaths,
  } from "@t3tools/provider-core/server/attachmentPrompt";
 +import {
 +  OPENCODE_NATIVE_FILE_PART_MAX_BYTES,
 +  isOpenCodeNativeAudioAttachment,
++  isOpenCodeNativeVideoAttachment,
 +} from "../attachments.ts";
  import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
  import {
    backgroundWorkNotification,
-@@ -4837,7 +4841,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
+@@ -4837,7 +4842,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
        // An external server may not share T3's attachment directory.
        if (connection.external) return files;
        for (const attachment of attachments) {
@@ -475,7 +1431,8 @@ index 772c4a78..f0e76e6c 100644
 +        if (
 +          attachment.sizeBytes > OPENCODE_NATIVE_FILE_PART_MAX_BYTES ||
 +          (!isProviderNativeImageAttachment(attachment) &&
-+            !isOpenCodeNativeAudioAttachment(attachment))
++            !isOpenCodeNativeAudioAttachment(attachment) &&
++            !isOpenCodeNativeVideoAttachment(attachment))
 +        )
 +          continue;
          const path = host.resolveAttachmentPath(attachment);
