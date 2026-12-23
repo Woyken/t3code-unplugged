@@ -793,7 +793,7 @@ index 09c079e0705..35beb80fce0 100644
          return yield* Effect.die("Missing owned process lifetime");
        return first.processExit;
 diff --git a/packages/provider-opencode/src/server/v2/OpenCode2Server.ts b/packages/provider-opencode/src/server/v2/OpenCode2Server.ts
-index 2cc838eb62c..e9e530c98d6 100644
+index 2cc838eb62c..6055539d35f 100644
 --- a/packages/provider-opencode/src/server/v2/OpenCode2Server.ts
 +++ b/packages/provider-opencode/src/server/v2/OpenCode2Server.ts
 @@ -1,3 +1,7 @@
@@ -804,7 +804,7 @@ index 2cc838eb62c..e9e530c98d6 100644
  import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
  // One OpenCode 2 process serves all directories; share it across instance threads.
  import type { OpenCodeClient } from "@opencode/client/effect";
-@@ -57,28 +61,677 @@ const generatePassword = Effect.gen(function* () {
+@@ -57,28 +61,685 @@ const generatePassword = Effect.gen(function* () {
  
  const decodeInlineConfig = Schema.decodeOption(fromLenientJson(Schema.Unknown));
  
@@ -875,7 +875,7 @@ index 2cc838eb62c..e9e530c98d6 100644
 +])
 +const MAX_AUDIO_BYTES = 25 * 1024 * 1024
 +const MAX_VIDEO_BYTES = 25 * 1024 * 1024
-+const MAX_TOTAL_MEDIA_BYTES = 20 * 1024 * 1024
++const MAX_TOTAL_MEDIA_BYTES = 30 * 1024 * 1024
 +const MAX_RETRIES = 4
 +const STREAM_PROBE_CHARS = 512
 +const REFUSAL_RE =
@@ -995,7 +995,8 @@ index 2cc838eb62c..e9e530c98d6 100644
 +  ) {
 +    return undefined
 +  }
-+  const bytes = await readMediaFile(filePath, Math.min(MAX_AUDIO_BYTES, budget.remaining))
++  if (budget.remaining <= 0) return undefined
++  const bytes = await readMediaFile(filePath, MAX_AUDIO_BYTES)
 +  if (bytes === undefined) return undefined
 +  let outBytes = bytes
 +  let outFormat = directFormat
@@ -1065,7 +1066,8 @@ index 2cc838eb62c..e9e530c98d6 100644
 +  const ext = path.extname(filePath).toLowerCase()
 +  const mime = VIDEO_FORMAT_BY_EXT.get(ext)
 +  if (!mime) return undefined
-+  const bytes = await readMediaFile(filePath, Math.min(MAX_VIDEO_BYTES, budget.remaining))
++  if (budget.remaining <= 0) return undefined
++  const bytes = await readMediaFile(filePath, MAX_VIDEO_BYTES)
 +  if (bytes === undefined) return undefined
 +  let outBytes = bytes
 +  let outMime = mime
@@ -1186,7 +1188,9 @@ index 2cc838eb62c..e9e530c98d6 100644
 +    }
 +  }
 +  if (!changed) return undefined
-+  if (body.reasoning_effort == null) body.reasoning_effort = "low"
++  if (body.reasoning_effort == null && body.model === "mimo-v2.6-flash") {
++    body.reasoning_effort = "low"
++  }
 +  return {
 +    text: JSON.stringify(body),
 +    model: typeof body.model === "string" ? body.model : undefined,
@@ -1301,9 +1305,13 @@ index 2cc838eb62c..e9e530c98d6 100644
 +        text += decoder.decode(next.value, { stream: true })
 +        if (isRefusal(text)) {
 +          try {
-+            await reader.cancel()
++            while (true) {
++              const rest = await reader.read()
++              if (rest.done) break
++              if (rest.value && rest.value.length > 0) chunks.push(Buffer.from(rest.value))
++            }
 +          } catch {}
-+          return { kind: "refused", text }
++          return { kind: "refused", text: Buffer.concat(chunks).toString("utf8") }
 +        }
 +      }
 +    }
@@ -1493,7 +1501,7 @@ index 2cc838eb62c..e9e530c98d6 100644
    return env;
  };
  
-@@ -150,6 +803,7 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
+@@ -150,6 +811,7 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
    readonly directory: string;
    readonly environment: NodeJS.ProcessEnv;
    readonly disableBackgroundCompaction?: Effect.Effect<boolean>;
@@ -1501,7 +1509,7 @@ index 2cc838eb62c..e9e530c98d6 100644
  }) {
    const opencode = yield* OpenCode2Client.OpenCode2Client;
    const connectTo = Effect.fn("OpenCode2Server.connectTo")(function* (
-@@ -197,9 +851,16 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
+@@ -197,9 +859,16 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
    const owner = yield* OpenCodeServerOwner.make({
      binaryPath: input.binaryPath,
      directory: input.directory,
