@@ -1,0 +1,181 @@
+diff --git a/packages/provider-opencode/src/server/v2/OpenCode2Client.test.ts b/packages/provider-opencode/src/server/v2/OpenCode2Client.test.ts
+index dd5e8209c0f..01c418e623b 100644
+--- a/packages/provider-opencode/src/server/v2/OpenCode2Client.test.ts
++++ b/packages/provider-opencode/src/server/v2/OpenCode2Client.test.ts
+@@ -115,6 +115,41 @@ describe("OpenCode2Client message history", () => {
+       });
+     }),
+   );
++
++  it.effect("drops inline file data before decoding large attachments", () =>
++    Effect.gen(function* () {
++      const largeData = "A".repeat(6_500_000);
++      const history = yield* listHistory([
++        {
++          id: "msg_repro_large_file",
++          type: "user",
++          time: { created: 1090 },
++          text: '[Attached file "video.mp4" is saved at: /tmp/video.mp4]',
++          files: [
++            {
++              data: largeData,
++              mime: "video/mp4",
++              name: "video.mp4",
++              source: { type: "uri", uri: "file:///tmp/video.mp4" },
++            },
++          ],
++        },
++      ]);
++
++      assert.strictEqual(history.data.length, 1);
++      assert.deepInclude(history.data[0] as Record<string, unknown>, {
++        type: "user",
++        files: [
++          {
++            data: "",
++            mime: "video/mp4",
++            name: "video.mp4",
++            source: { type: "uri", uri: "file:///tmp/video.mp4" },
++          },
++        ],
++      });
++    }),
++  );
+ });
+ 
+ describe("OpenCode2Client native image jobs", () => {
+diff --git a/packages/provider-opencode/src/server/v2/OpenCode2Client.ts b/packages/provider-opencode/src/server/v2/OpenCode2Client.ts
+index c693242a203..989f46d9d34 100644
+--- a/packages/provider-opencode/src/server/v2/OpenCode2Client.ts
++++ b/packages/provider-opencode/src/server/v2/OpenCode2Client.ts
+@@ -125,14 +125,15 @@ const readEvents = HttpClient.HttpClient.pipe(
+       Stream.decodeText,
+       Stream.pipeThroughChannel(Sse.decode()),
+       Stream.filterMapEffect((frame) => {
+-        const decoded = decodeEvent(frame.data);
+-        if (Result.isFailure(decoded)) return undecodable(frame.data);
++        const data = stripInlineFileDataJson(frame.data) ?? frame.data;
++        const decoded = decodeEvent(data);
++        if (Result.isFailure(decoded)) return undecodable(data);
+         const event = decoded.success;
+         if (event.type !== "session.execution.failed") {
+           return Effect.succeed(Result.succeed<OpenCode2StreamEvent>(event));
+         }
+         const retryAfterMs =
+-          Option.getOrUndefined(decodeRetryAfterMs(frame.data))?.data.error.retryAfterMs;
++          Option.getOrUndefined(decodeRetryAfterMs(data))?.data.error.retryAfterMs;
+         return Effect.succeed(
+           Result.succeed<OpenCode2StreamEvent>(
+             retryAfterMs === undefined
+@@ -186,6 +187,52 @@ const fillCompactionRecent = (message: unknown) =>
+     ? { ...message, recent: isLegacyMetadata(message.metadata) ? message.metadata.recent : "" }
+     : message;
+ 
++/**
++ * OpenCode's bundled protocol validates inline prompt file `data` with a recursive Base64
++ * regex that overflows the stack for multi-megabyte video attachments. T3 only reads the
++ * attachment metadata and paths, so drop the redundant inline copies before client decoding.
++ */
++const stripInlineFileData = (value: unknown): boolean => {
++  if (Array.isArray(value)) {
++    let changed = false;
++    for (const entry of value) {
++      if (stripInlineFileData(entry)) changed = true;
++    }
++    return changed;
++  }
++  if (value === null || typeof value !== "object") return false;
++  const record = value as Record<string, unknown>;
++  let changed = false;
++  const files = record.files;
++  if (Array.isArray(files)) {
++    for (const file of files) {
++      if (file === null || typeof file !== "object") continue;
++      const entry = file as Record<string, unknown>;
++      if (typeof entry.data === "string" && entry.data.length > 0) {
++        entry.data = "";
++        changed = true;
++      }
++    }
++  }
++  for (const [key, entry] of Object.entries(record)) {
++    if (key === "files" && Array.isArray(files)) continue;
++    if (stripInlineFileData(entry)) changed = true;
++  }
++  return changed;
++};
++
++const stripInlineFileDataJson = (text: string): string | undefined => {
++  if (!text.includes('"files"') || !text.includes('"data"')) return undefined;
++  let parsed: unknown;
++  try {
++    parsed = JSON.parse(text);
++  } catch {
++    return undefined;
++  }
++  if (!stripInlineFileData(parsed)) return undefined;
++  return JSON.stringify(parsed);
++};
++
+ /**
+  * OpenCode 2.1 dropped a compaction's `recent`, which the bundled 2.0.28 schema requires.
+  * Migrated pre-2.1 compactions keep it under `metadata.recent`; native 2.1 ones have none.
+@@ -197,29 +244,41 @@ const fillCompactionRecents = HttpClient.transformResponse(
+   ) {
+     const response = yield* pending;
+     const { request } = response;
+-    const list = MESSAGE_LIST_URL.test(request.url);
+-    if (
+-      request.method !== "GET" ||
+-      response.status !== 200 ||
+-      (!list && !MESSAGE_GET_URL.test(request.url))
+-    ) {
+-      return response;
+-    }
++    if (response.status !== 200) return response;
++    const list = request.method === "GET" && MESSAGE_LIST_URL.test(request.url);
++    const single = request.method === "GET" && MESSAGE_GET_URL.test(request.url);
++    const json = (response.headers["content-type"] ?? "")
++      .toLowerCase()
++      .includes("application/json");
++    if (!list && !single && !json) return response;
+     const text = yield* response.text;
+-    const filled = list
+-      ? Option.map(decodePage(text), (page) =>
+-          encodePage({ ...page, data: page.data.map(fillCompactionRecent) }),
+-        )
+-      : Option.map(decodeMessage(text), (envelope) =>
+-          encodeMessage({ ...envelope, data: fillCompactionRecent(envelope.data) }),
+-        );
++    let body: string | undefined;
++    if (list) {
++      body = Option.getOrUndefined(
++        Option.map(decodePage(text), (page) => {
++          const data = page.data.map(fillCompactionRecent);
++          stripInlineFileData(data);
++          return encodePage({ ...page, data });
++        }),
++      );
++    } else if (single) {
++      body = Option.getOrUndefined(
++        Option.map(decodeMessage(text), (envelope) => {
++          const data = fillCompactionRecent(envelope.data);
++          stripInlineFileData(data);
++          return encodeMessage({ ...envelope, data });
++        }),
++      );
++    } else {
++      body = stripInlineFileDataJson(text);
++    }
+     // The response caches its body, so the untouched one still decodes downstream.
+-    if (Option.isNone(filled)) return response;
++    if (body === undefined) return response;
+     // The filled body is longer than the one the server measured.
+     const { "content-length": _, ...headers } = response.headers;
+     return HttpClientResponse.fromWeb(
+       request,
+-      new Response(filled.value, { status: response.status, headers }),
++      new Response(body, { status: response.status, headers }),
+     );
+   }),
+ );
