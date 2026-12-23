@@ -1,16 +1,460 @@
+diff --git a/apps/mobile/modules/t3-app-updater/android/build.gradle b/apps/mobile/modules/t3-app-updater/android/build.gradle
+new file mode 100644
+index 00000000..0c3f2ba7
+--- /dev/null
++++ b/apps/mobile/modules/t3-app-updater/android/build.gradle
+@@ -0,0 +1,20 @@
++apply plugin: 'com.android.library'
++apply plugin: 'org.jetbrains.kotlin.android'
++
++group = 'com.t3tools.appupdater'
++version = '0.0.0'
++
++android {
++  namespace 'expo.modules.t3appupdater'
++  compileSdk rootProject.ext.compileSdkVersion
++  defaultConfig {
++    minSdkVersion rootProject.ext.minSdkVersion
++    targetSdkVersion rootProject.ext.targetSdkVersion
++  }
++}
++
++dependencies {
++  implementation project(':expo-modules-core')
++  implementation 'dev.rikka.shizuku:api:13.1.5'
++  implementation 'dev.rikka.shizuku:provider:13.1.5'
++}
+diff --git a/apps/mobile/modules/t3-app-updater/android/src/main/AndroidManifest.xml b/apps/mobile/modules/t3-app-updater/android/src/main/AndroidManifest.xml
+new file mode 100644
+index 00000000..f3b6cfe6
+--- /dev/null
++++ b/apps/mobile/modules/t3-app-updater/android/src/main/AndroidManifest.xml
+@@ -0,0 +1,19 @@
++<manifest xmlns:android="http://schemas.android.com/apk/res/android">
++  <!-- Lets Shizuku+ and forks recognize this app as a Shizuku API client. -->
++  <uses-permission android:name="af.shizuku.plus.permission.API_V23" />
++
++  <queries>
++    <package android:name="moe.shizuku.privileged.api" />
++    <package android:name="af.shizuku.plus.api" />
++  </queries>
++
++  <application>
++    <provider
++      android:name="rikka.shizuku.ShizukuProvider"
++      android:authorities="${applicationId}.shizuku"
++      android:enabled="true"
++      android:exported="true"
++      android:multiprocess="false"
++      android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
++  </application>
++</manifest>
+diff --git a/apps/mobile/modules/t3-app-updater/android/src/main/java/expo/modules/t3appupdater/ShizukuInstaller.kt b/apps/mobile/modules/t3-app-updater/android/src/main/java/expo/modules/t3appupdater/ShizukuInstaller.kt
+new file mode 100644
+index 00000000..83928f00
+--- /dev/null
++++ b/apps/mobile/modules/t3-app-updater/android/src/main/java/expo/modules/t3appupdater/ShizukuInstaller.kt
+@@ -0,0 +1,116 @@
++package expo.modules.t3appupdater
++
++import android.content.Context
++import android.content.Intent
++import android.content.pm.PackageManager
++import android.os.ParcelFileDescriptor
++import android.os.Process
++import java.io.File
++import java.io.IOException
++import moe.shizuku.server.IShizukuService
++import rikka.shizuku.Shizuku
++import rikka.shizuku.ShizukuProvider
++import rikka.sui.Sui
++
++internal object ShizukuInstaller {
++  private val MANAGER_PACKAGES = listOf(
++    "moe.shizuku.privileged.api",
++    "af.shizuku.plus.api"
++  )
++
++  fun status(context: Context): Map<String, Any> {
++    val sui = runCatching { Sui.isSui() }.getOrDefault(false)
++    val running = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
++    val permissionGranted = running && runCatching {
++      Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
++    }.getOrDefault(false)
++    val managerInstalled = MANAGER_PACKAGES.any { isPackageInstalled(context, it) } ||
++      runCatching { context.packageManager.getPermissionInfo(ShizukuProvider.PERMISSION, 0) != null }
++        .getOrDefault(false)
++    return mapOf(
++      "installed" to (sui || running || managerInstalled),
++      "running" to running,
++      "permissionGranted" to permissionGranted
++    )
++  }
++
++  fun openManager(context: Context): Boolean {
++    val candidates = buildList {
++      addAll(MANAGER_PACKAGES)
++      runCatching { context.packageManager.getPermissionInfo(ShizukuProvider.PERMISSION, 0).packageName }
++        .getOrNull()
++        ?.let(::add)
++    }.distinct()
++    for (packageName in candidates) {
++      val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: continue
++      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
++      if (runCatching { context.startActivity(intent) }.isSuccess) return true
++    }
++    return false
++  }
++
++  fun install(context: Context, apkFile: File) {
++    if (!apkFile.isFile) throw IOException("The downloaded update file is missing.")
++    if (!runCatching { Shizuku.pingBinder() }.getOrDefault(false)) {
++      throw IOException("Shizuku is not running.")
++    }
++    if (!runCatching {
++        Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
++      }.getOrDefault(false)
++    ) {
++      throw IOException("Shizuku permission is not granted.")
++    }
++    val binder = Shizuku.getBinder() ?: throw IOException("Shizuku is not running.")
++    val service = IShizukuService.Stub.asInterface(binder)
++    val userId = Process.myUid() / 100_000
++    val size = apkFile.length()
++    val process = try {
++      service.newProcess(
++        arrayOf("sh", "-c", "pm install -r --user $userId -S $size 2>&1"),
++        null,
++        null
++      )
++    } catch (error: Exception) {
++      throw IOException("Could not start the update install.", error)
++    }
++    try {
++      var writeFailure: Exception? = null
++      try {
++        ParcelFileDescriptor.AutoCloseOutputStream(process.outputStream).use { output ->
++          apkFile.inputStream().use { input ->
++            val buffer = ByteArray(64 * 1024)
++            while (true) {
++              val read = input.read(buffer)
++              if (read < 0) break
++              output.write(buffer, 0, read)
++            }
++            output.flush()
++          }
++        }
++      } catch (error: Exception) {
++        writeFailure = error
++      }
++      val output = runCatching {
++        ParcelFileDescriptor.AutoCloseInputStream(process.inputStream)
++          .bufferedReader()
++          .use { it.readText() }
++          .trim()
++      }.getOrDefault("")
++      val exitCode = runCatching { process.waitFor() }.getOrDefault(-1)
++      if (writeFailure != null) {
++        throw IOException(
++          output.ifEmpty { "Could not send the update to the installer." },
++          writeFailure
++        )
++      }
++      if (exitCode != 0 || !output.contains("Success")) {
++        throw IOException(output.ifEmpty { "Update install failed (exit $exitCode)." })
++      }
++    } finally {
++      runCatching { process.destroy() }
++    }
++  }
++
++  private fun isPackageInstalled(context: Context, packageName: String): Boolean =
++    runCatching { context.packageManager.getPackageInfo(packageName, 0); true }.getOrDefault(false)
++}
+diff --git a/apps/mobile/modules/t3-app-updater/android/src/main/java/expo/modules/t3appupdater/T3AppUpdaterModule.kt b/apps/mobile/modules/t3-app-updater/android/src/main/java/expo/modules/t3appupdater/T3AppUpdaterModule.kt
+new file mode 100644
+index 00000000..6f5745d5
+--- /dev/null
++++ b/apps/mobile/modules/t3-app-updater/android/src/main/java/expo/modules/t3appupdater/T3AppUpdaterModule.kt
+@@ -0,0 +1,137 @@
++package expo.modules.t3appupdater
++
++import android.content.pm.PackageManager
++import android.os.Handler
++import android.os.Looper
++import expo.modules.kotlin.Promise
++import expo.modules.kotlin.functions.Coroutine
++import expo.modules.kotlin.functions.Queues
++import expo.modules.kotlin.modules.Module
++import expo.modules.kotlin.modules.ModuleDefinition
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.withContext
++import rikka.shizuku.Shizuku
++
++class T3AppUpdaterModule : Module() {
++  override fun definition() = ModuleDefinition {
++    Name("T3AppUpdater")
++    Events("onUpdateProgress")
++
++    Function("getShizukuStatus") {
++      val context = appContext.reactContext
++        ?: return@Function mapOf(
++          "installed" to false,
++          "running" to false,
++          "permissionGranted" to false
++        )
++      ShizukuInstaller.status(context)
++    }
++
++    Function("openShizuku") {
++      val context = appContext.reactContext ?: return@Function false
++      ShizukuInstaller.openManager(context)
++    }
++
++    Function("clearDownloadedUpdate") {
++      appContext.reactContext?.let { UpdateDownloader.clear(it) }
++    }
++
++    AsyncFunction("requestShizukuPermission") { promise: Promise ->
++      val context = appContext.reactContext
++      if (context == null) {
++        promise.resolve(false)
++        return@AsyncFunction
++      }
++      val status = ShizukuInstaller.status(context)
++      if (status["installed"] != true || status["running"] != true) {
++        promise.resolve(false)
++        return@AsyncFunction
++      }
++      if (runCatching {
++          Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
++        }.getOrDefault(false)
++      ) {
++        promise.resolve(true)
++        return@AsyncFunction
++      }
++      val handler = Handler(Looper.getMainLooper())
++      var holder: Shizuku.OnRequestPermissionResultListener? = null
++      val timeout = Runnable {
++        if (holder != null) {
++          holder?.let { runCatching { Shizuku.removeRequestPermissionResultListener(it) } }
++          holder = null
++          promise.resolve(false)
++        }
++      }
++      val listener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
++        if (requestCode != REQUEST_CODE || holder == null) {
++          return@OnRequestPermissionResultListener
++        }
++        holder?.let { runCatching { Shizuku.removeRequestPermissionResultListener(it) } }
++        holder = null
++        handler.removeCallbacks(timeout)
++        promise.resolve(grantResult == PackageManager.PERMISSION_GRANTED)
++      }
++      holder = listener
++      runCatching {
++        Shizuku.addRequestPermissionResultListener(listener)
++        Shizuku.requestPermission(REQUEST_CODE)
++        handler.postDelayed(timeout, PERMISSION_REQUEST_TIMEOUT_MS)
++      }.onFailure { error ->
++        handler.removeCallbacks(timeout)
++        holder?.let { runCatching { Shizuku.removeRequestPermissionResultListener(it) } }
++        holder = null
++        promise.reject("ERR_SHIZUKU_PERMISSION", "Could not request Shizuku permission.", error)
++      }
++    }.runOnQueue(Queues.MAIN)
++
++    AsyncFunction("downloadUpdate").Coroutine { url: String, expectedSha256: String ->
++      val context = requireNotNull(appContext.reactContext) { "The app is not active." }
++      withContext(Dispatchers.IO) {
++        UpdateDownloader.download(
++          context,
++          url,
++          expectedSha256,
++          onProgress = { downloaded, total ->
++            val progress = if (total > 0) downloaded.toDouble() / total.toDouble() else -1.0
++            withContext(Dispatchers.Main) {
++              sendEvent(
++                "onUpdateProgress",
++                mapOf(
++                  "stage" to "downloading",
++                  "progress" to progress
++                )
++              )
++            }
++          },
++          onVerifying = {
++            withContext(Dispatchers.Main) {
++              sendEvent(
++                "onUpdateProgress",
++                mapOf("stage" to "verifying", "progress" to -1.0)
++              )
++            }
++          }
++        )
++      }
++    }
++
++    AsyncFunction("installUpdate").Coroutine { path: String ->
++      val context = requireNotNull(appContext.reactContext) { "The app is not active." }
++      withContext(Dispatchers.IO) {
++        withContext(Dispatchers.Main) {
++          sendEvent(
++            "onUpdateProgress",
++            mapOf("stage" to "installing", "progress" to -1.0)
++          )
++        }
++        ShizukuInstaller.install(context, java.io.File(path))
++      }
++    }
++  }
++
++  companion object {
++    private const val REQUEST_CODE = 9162
++    private const val PERMISSION_REQUEST_TIMEOUT_MS = 60_000L
++  }
++}
+diff --git a/apps/mobile/modules/t3-app-updater/android/src/main/java/expo/modules/t3appupdater/UpdateDownloader.kt b/apps/mobile/modules/t3-app-updater/android/src/main/java/expo/modules/t3appupdater/UpdateDownloader.kt
+new file mode 100644
+index 00000000..cc6cfbc1
+--- /dev/null
++++ b/apps/mobile/modules/t3-app-updater/android/src/main/java/expo/modules/t3appupdater/UpdateDownloader.kt
+@@ -0,0 +1,111 @@
++package expo.modules.t3appupdater
++
++import android.content.Context
++import java.io.File
++import java.io.IOException
++import java.net.HttpURLConnection
++import java.net.URL
++import java.security.MessageDigest
++import java.util.Locale
++
++internal object UpdateDownloader {
++  private const val CONNECT_TIMEOUT_MS = 20_000
++  private const val READ_TIMEOUT_MS = 30_000
++  private const val MAX_REDIRECTS = 5
++  private const val BUFFER_SIZE = 64 * 1024
++  private const val UNKNOWN_PROGRESS_STEP_BYTES = 1024 * 1024
++
++  fun clear(context: Context) {
++    val directory = File(context.cacheDir, "t3-updates")
++    directory.listFiles()?.forEach { file -> runCatching { file.delete() } }
++  }
++
++  suspend fun download(
++    context: Context,
++    url: String,
++    expectedSha256: String,
++    onProgress: suspend (downloaded: Long, total: Long) -> Unit,
++    onVerifying: suspend () -> Unit
++  ): String {
++    val directory = File(context.cacheDir, "t3-updates").apply { mkdirs() }
++    val target = File(directory, "update.apk")
++    val temp = File(directory, "update.apk.part")
++    temp.delete()
++    val connection = open(url)
++    try {
++      val responseLength = connection.contentLengthLong
++      val total = if (responseLength > 0) responseLength else 0L
++      val digest = MessageDigest.getInstance("SHA-256")
++      var downloaded = 0L
++      var lastPercent = -1
++      var lastUnknownReport = 0L
++      connection.inputStream.use { input ->
++        temp.outputStream().use { output ->
++          val buffer = ByteArray(BUFFER_SIZE)
++          while (true) {
++            val read = input.read(buffer)
++            if (read < 0) break
++            output.write(buffer, 0, read)
++            digest.update(buffer, 0, read)
++            downloaded += read
++            val percent = if (total > 0) ((downloaded * 100) / total).toInt() else -1
++            if (percent != lastPercent ||
++              (total <= 0 && downloaded - lastUnknownReport >= UNKNOWN_PROGRESS_STEP_BYTES)
++            ) {
++              lastPercent = percent
++              lastUnknownReport = downloaded
++              onProgress(downloaded, total)
++            }
++          }
++          output.flush()
++        }
++      }
++      onVerifying()
++      val actualSha256 = digest.digest().joinToString("") {
++        String.format(Locale.US, "%02x", it)
++      }
++      if (!actualSha256.equals(expectedSha256.trim(), ignoreCase = true)) {
++        throw IOException("The downloaded update failed checksum verification.")
++      }
++      if (target.exists()) target.delete()
++      if (!temp.renameTo(target)) {
++        temp.copyTo(target, overwrite = true)
++        temp.delete()
++      }
++      return target.absolutePath
++    } catch (error: Exception) {
++      temp.delete()
++      if (error is IOException) throw error
++      throw IOException("Could not download the update.", error)
++    } finally {
++      connection.disconnect()
++    }
++  }
++
++  private fun open(url: String): HttpURLConnection {
++    var current = URL(url)
++    var redirects = 0
++    while (true) {
++      val connection = current.openConnection() as HttpURLConnection
++      connection.connectTimeout = CONNECT_TIMEOUT_MS
++      connection.readTimeout = READ_TIMEOUT_MS
++      connection.instanceFollowRedirects = false
++      connection.setRequestProperty("Accept", "application/octet-stream")
++      connection.setRequestProperty("User-Agent", "T3-Code-Unplugged")
++      val code = connection.responseCode
++      if (code in 300..399 && redirects < MAX_REDIRECTS) {
++        val location = connection.getHeaderField("Location")
++        connection.disconnect()
++        if (location.isNullOrBlank()) throw IOException("Download redirected without a location.")
++        current = URL(current, location)
++        redirects += 1
++        continue
++      }
++      if (code !in 200..299) {
++        connection.disconnect()
++        throw IOException("Download failed (HTTP $code).")
++      }
++      return connection
++    }
++  }
++}
+diff --git a/apps/mobile/modules/t3-app-updater/expo-module.config.json b/apps/mobile/modules/t3-app-updater/expo-module.config.json
+new file mode 100644
+index 00000000..a26705d0
+--- /dev/null
++++ b/apps/mobile/modules/t3-app-updater/expo-module.config.json
+@@ -0,0 +1,4 @@
++{
++  "platforms": ["android"],
++  "android": { "modules": ["expo.modules.t3appupdater.T3AppUpdaterModule"] }
++}
 diff --git a/apps/mobile/src/App.tsx b/apps/mobile/src/App.tsx
-index b5aeae6c..397b5c66 100644
+index b5aeae6c..da7cd59f 100644
 --- a/apps/mobile/src/App.tsx
 +++ b/apps/mobile/src/App.tsx
-@@ -124,6 +124,7 @@ import {
+@@ -124,6 +124,8 @@ import {
  import { pruneNewTaskFlowStates } from "./features/threads/new-task-flow-state";
  import { pruneNewTaskBranchCheckouts } from "./features/threads/NewTaskDraftRouteScreen";
  import { installAppUpdateChecks } from "./features/updates/app-updates";
++import { ReleaseUpdateProgressHost } from "./features/updates/ReleaseUpdateProgressHost";
 +import { installReleaseUpdateNotice } from "./features/updates/releaseUpdateNotice";
  import { markLaunchSettled } from "./lib/launchSettled";
  import { perfProbe } from "./features/development/perf-probe-hooks";
  
-@@ -256,6 +257,7 @@ const appServiceDisposers = [
+@@ -256,6 +258,7 @@ const appServiceDisposers = [
    installAgentNotificationNavigation(linkToAppPath),
    installAppShortcuts(linkToAppPath),
    installAppUpdateChecks(),
@@ -18,6 +462,14 @@ index b5aeae6c..397b5c66 100644
    installShowcaseCapture(rootPathnameFromState),
  ];
  disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.hot, () => {
+@@ -411,6 +414,7 @@ function AppContent() {
+                   onStateChange={handleNavigationStateChange}
+                 />
+                 <Dialog.Host />
++                <ReleaseUpdateProgressHost />
+                 <ThreadArrangementHost />
+                 <AccountSheetHost />
+                 <ProjectChipIconRasterizer />
 diff --git a/apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx b/apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx
 index 6cb99a79..c2ce506e 100644
 --- a/apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx
@@ -59,21 +511,353 @@ index 6cb99a79..c2ce506e 100644
        {updateCheckAvailable ? (
          <Pressable
            accessibilityLabel={gt`Version ${{ version: versionLabel }}`}
+diff --git a/apps/mobile/src/features/updates/ReleaseUpdateProgressHost.tsx b/apps/mobile/src/features/updates/ReleaseUpdateProgressHost.tsx
+new file mode 100644
+index 00000000..d4fa9a6c
+--- /dev/null
++++ b/apps/mobile/src/features/updates/ReleaseUpdateProgressHost.tsx
+@@ -0,0 +1,48 @@
++import { useGT } from "gt-react-native";
++import { Modal, View } from "react-native";
++
++import { AppText as Text } from "../../components/ui/AppText";
++import { Progress } from "../../components/ui/Progress";
++import { useReleaseUpdateProgress } from "./releaseUpdateProgress";
++
++export function ReleaseUpdateProgressHost() {
++  const gt = useGT();
++  const update = useReleaseUpdateProgress();
++  if (update === null) return null;
++
++  const percent = update.progress === null ? null : Math.round(update.progress * 100);
++  const message =
++    update.stage === "downloading"
++      ? percent === null
++        ? gt`Downloading update…`
++        : gt`Downloading update… ${{ percent }}%`
++      : update.stage === "verifying"
++        ? gt`Verifying update…`
++        : gt`Installing update…`;
++
++  return (
++    <Modal transparent animationType="fade" statusBarTranslucent onRequestClose={() => {}}>
++      <View
++        className="flex-1 items-center justify-center bg-black/50 px-6"
++        accessibilityViewIsModal
++      >
++        <View className="w-full max-w-sm gap-4 rounded-2xl bg-sheet-solid p-6">
++          <Text textRole="headline" className="font-t3-semibold">
++            {gt`Updating T3 Code`}
++          </Text>
++          <Text textRole="footnote" className="text-foreground-muted">
++            {message}
++          </Text>
++          <Progress
++            label={message}
++            value={
++              update.stage === "downloading" && update.progress !== null
++                ? update.progress
++                : undefined
++            }
++          />
++        </View>
++      </View>
++    </Modal>
++  );
++}
+diff --git a/apps/mobile/src/features/updates/releaseUpdateNotice.test.ts b/apps/mobile/src/features/updates/releaseUpdateNotice.test.ts
+new file mode 100644
+index 00000000..f6b195ae
+--- /dev/null
++++ b/apps/mobile/src/features/updates/releaseUpdateNotice.test.ts
+@@ -0,0 +1,261 @@
++import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
++
++const mocks = vi.hoisted(() => ({
++  alert: vi.fn(),
++  tryOpenExternalUrl: vi.fn(async () => true),
++  requireOptionalNativeModule: vi.fn(),
++  status: {
++    installed: true,
++    running: true,
++    permissionGranted: true,
++  },
++  openShizuku: vi.fn(() => true),
++  clearDownloadedUpdate: vi.fn(),
++  requestShizukuPermission: vi.fn(async () => true),
++  downloadUpdate: vi.fn(async () => "/cache/t3-updates/update.apk"),
++  installUpdate: vi.fn(async () => {}),
++  listener: undefined as ((event: { stage?: string; progress?: number }) => void) | undefined,
++  removeListener: vi.fn(),
++}));
++
++vi.mock("expo", () => ({
++  requireOptionalNativeModule: mocks.requireOptionalNativeModule,
++}));
++vi.mock("expo-application", () => ({ nativeApplicationVersion: "0.1.0" }));
++vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.1.0" } } }));
++vi.mock("react-native", () => ({
++  AppState: { addEventListener: vi.fn(() => ({ remove: vi.fn() })) },
++  Platform: { OS: "android" },
++}));
++vi.mock("gt-react-native", () => ({
++  getMessages: vi.fn(async () => (value: unknown) => String(value)),
++  msg: (strings: TemplateStringsArray | string, ...values: ReadonlyArray<unknown>) =>
++    typeof strings === "string"
++      ? strings
++      : strings.reduce(
++          (text, part, index) =>
++            `${text}${part}${index < values.length ? String(values[index]) : ""}`,
++          "",
++        ),
++}));
++vi.mock("../../components/ui/Dialog", () => ({ alert: mocks.alert }));
++vi.mock("../../lib/openExternalUrl", () => ({
++  tryOpenExternalUrl: mocks.tryOpenExternalUrl,
++}));
++vi.mock("../../state/use-composer-drafts", () => ({
++  flushComposerDrafts: vi.fn(async () => {}),
++}));
++vi.mock("../../state/thread-outbox", () => ({
++  flushThreadOutbox: vi.fn(async () => {}),
++}));
++
++import {
++  fetchLatestReleaseInfo,
++  installReleaseUpdateNotice,
++  releaseInfoFromTag,
++  startShizukuUpdate,
++  type AppUpdaterNative,
++} from "./releaseUpdateNotice";
++import {
++  clearReleaseUpdateProgress,
++  getReleaseUpdateProgress,
++} from "./releaseUpdateProgress";
++
++function makeUpdater(overrides: Partial<AppUpdaterNative> = {}): AppUpdaterNative {
++  return {
++    getShizukuStatus: () => mocks.status,
++    openShizuku: mocks.openShizuku,
++    clearDownloadedUpdate: mocks.clearDownloadedUpdate,
++    requestShizukuPermission: mocks.requestShizukuPermission,
++    downloadUpdate: mocks.downloadUpdate,
++    installUpdate: mocks.installUpdate,
++    addListener: (_event, listener) => {
++      mocks.listener = listener;
++      return { remove: mocks.removeListener };
++    },
++    ...overrides,
++  };
++}
++
++beforeEach(() => {
++  vi.clearAllMocks();
++  mocks.status = {
++    installed: true,
++    running: true,
++    permissionGranted: true,
++  };
++  mocks.listener = undefined;
++  mocks.requireOptionalNativeModule.mockReturnValue(makeUpdater());
++  clearReleaseUpdateProgress();
++});
++
++afterEach(() => {
++  vi.useRealTimers();
++  vi.unstubAllGlobals();
++});
++
++describe("releaseInfoFromTag", () => {
++  it("builds the fork release asset URLs", () => {
++    expect(releaseInfoFromTag("v0.1.17-unplugged.3")).toEqual({
++      version: "0.1.17-unplugged.3",
++      apkFileName: "t3code-unplugged-0.1.17-unplugged.3-android.apk",
++      apkUrl:
++        "https://github.com/Woyken/t3code-unplugged/releases/download/v0.1.17-unplugged.3/t3code-unplugged-0.1.17-unplugged.3-android.apk",
++      checksumUrl:
++        "https://github.com/Woyken/t3code-unplugged/releases/download/v0.1.17-unplugged.3/SHA256SUMS",
++    });
++  });
++
++  it("ignores a non-version tag", () => {
++    expect(releaseInfoFromTag("vnightly")).toBeNull();
++  });
++});
++
++describe("fetchLatestReleaseInfo", () => {
++  it("reads the version from the release response", async () => {
++    vi.stubGlobal(
++      "fetch",
++      vi.fn(async () => new Response(JSON.stringify({ tag_name: "v0.1.17-unplugged.3" }))),
++    );
++    const info = await fetchLatestReleaseInfo(new AbortController().signal);
++    expect(info?.version).toBe("0.1.17-unplugged.3");
++  });
++});
++
++describe("startShizukuUpdate", () => {
++  it("asks the user to start Shizuku when it is installed but stopped", async () => {
++    mocks.status = { installed: true, running: false, permissionGranted: false };
++    await startShizukuUpdate(makeUpdater(), releaseInfoFromTag("v0.1.17-unplugged.3")!);
++    expect(mocks.alert).toHaveBeenCalledWith(
++      "Shizuku is not running",
++      expect.any(String),
++      expect.arrayContaining([
++        expect.objectContaining({ text: "Open Shizuku", onPress: expect.any(Function) }),
++      ]),
++      { cancelable: true },
++    );
++    expect(mocks.requestShizukuPermission).not.toHaveBeenCalled();
++    expect(mocks.downloadUpdate).not.toHaveBeenCalled();
++  });
++
++  it("requests permission when it has not been granted", async () => {
++    mocks.status = { installed: true, running: true, permissionGranted: false };
++    mocks.requestShizukuPermission.mockResolvedValueOnce(false);
++    await startShizukuUpdate(makeUpdater(), releaseInfoFromTag("v0.1.17-unplugged.3")!);
++    expect(mocks.requestShizukuPermission).toHaveBeenCalledTimes(1);
++    expect(mocks.alert).toHaveBeenCalledWith(
++      "Shizuku permission required",
++      expect.any(String),
++      expect.any(Array),
++      { cancelable: true },
++    );
++    expect(mocks.downloadUpdate).not.toHaveBeenCalled();
++  });
++
++  it("downloads with the published checksum, reports progress, and installs", async () => {
++    mocks.status = { installed: true, running: true, permissionGranted: false };
++    mocks.requestShizukuPermission.mockResolvedValueOnce(true);
++    const checksum = "a".repeat(64);
++    vi.stubGlobal(
++      "fetch",
++      vi.fn(
++        async () =>
++          new Response(`${checksum}  t3code-unplugged-0.1.17-unplugged.3-android.apk\n`),
++      ),
++    );
++    let midDownload: ReturnType<typeof getReleaseUpdateProgress> = null;
++    mocks.downloadUpdate.mockImplementationOnce(async () => {
++      mocks.listener?.({ stage: "downloading", progress: 0.5 });
++      midDownload = getReleaseUpdateProgress();
++      mocks.listener?.({ stage: "downloading", progress: 1 });
++      return "/cache/t3-updates/update.apk";
++    });
++    await startShizukuUpdate(makeUpdater(), releaseInfoFromTag("v0.1.17-unplugged.3")!);
++    const info = releaseInfoFromTag("v0.1.17-unplugged.3")!;
++    expect(mocks.requestShizukuPermission).toHaveBeenCalledTimes(1);
++    expect(mocks.downloadUpdate).toHaveBeenCalledWith(info.apkUrl, checksum);
++    expect(mocks.installUpdate).toHaveBeenCalledWith("/cache/t3-updates/update.apk");
++    expect(mocks.removeListener).toHaveBeenCalledTimes(1);
++    expect(mocks.alert).not.toHaveBeenCalled();
++    expect(midDownload).toMatchObject({ stage: "downloading", progress: 0.5 });
++    expect(getReleaseUpdateProgress()).toBeNull();
++  });
++
++  it("shows an error and clears progress when download fails", async () => {
++    vi.stubGlobal(
++      "fetch",
++      vi.fn(
++        async () =>
++          new Response(`${"b".repeat(64)}  t3code-unplugged-0.1.17-unplugged.3-android.apk\n`),
++      ),
++    );
++    mocks.downloadUpdate.mockRejectedValueOnce(
++      new Error("The downloaded update failed checksum verification."),
++    );
++    await startShizukuUpdate(makeUpdater(), releaseInfoFromTag("v0.1.17-unplugged.3")!);
++    expect(mocks.alert).toHaveBeenCalledWith(
++      "Update failed",
++      "The downloaded update failed checksum verification.",
++      expect.any(Array),
++      { cancelable: true },
++    );
++    expect(mocks.installUpdate).not.toHaveBeenCalled();
++    expect(mocks.removeListener).toHaveBeenCalledTimes(1);
++  });
++});
++
++describe("installReleaseUpdateNotice", () => {
++  const checksum = "c".repeat(64);
++
++  function stubReleaseFetch() {
++    vi.stubGlobal(
++      "fetch",
++      vi.fn(async (url: string) =>
++        url.endsWith("/SHA256SUMS")
++          ? new Response(`${checksum}  t3code-unplugged-0.1.17-unplugged.3-android.apk\n`)
++          : new Response(JSON.stringify({ tag_name: "v0.1.17-unplugged.3" })),
++      ),
++    );
++  }
++
++  function alertAction(text: string): { onPress?: () => void } {
++    const call = mocks.alert.mock.calls.at(-1) as
++      | [string, string, Array<{ text: string; onPress?: () => void }>]
++      | undefined;
++    const action = call?.[2].find((button) => button.text === text);
++    if (!action) throw new Error(`Missing alert action ${text}`);
++    return action;
++  }
++
++  it("keeps Download opening the release page without Shizuku", async () => {
++    vi.useFakeTimers();
++    mocks.requireOptionalNativeModule.mockReturnValue(null);
++    stubReleaseFetch();
++    const dispose = installReleaseUpdateNotice();
++    await vi.advanceTimersByTimeAsync(2_000);
++    alertAction("Download").onPress?.();
++    await vi.advanceTimersByTimeAsync(0);
++    expect(mocks.tryOpenExternalUrl).toHaveBeenCalledWith(
++      "https://github.com/Woyken/t3code-unplugged/releases/latest",
++    );
++    expect(mocks.downloadUpdate).not.toHaveBeenCalled();
++    dispose();
++  });
++
++  it("offers Download & install and runs the Shizuku update when detected", async () => {
++    vi.useFakeTimers();
++    mocks.status = { installed: true, running: true, permissionGranted: false };
++    stubReleaseFetch();
++    const dispose = installReleaseUpdateNotice();
++    await vi.advanceTimersByTimeAsync(2_000);
++    alertAction("Download & install").onPress?.();
++    await vi.advanceTimersByTimeAsync(0);
++    expect(mocks.requestShizukuPermission).toHaveBeenCalledTimes(1);
++    expect(mocks.downloadUpdate).toHaveBeenCalledWith(
++      "https://github.com/Woyken/t3code-unplugged/releases/download/v0.1.17-unplugged.3/t3code-unplugged-0.1.17-unplugged.3-android.apk",
++      checksum,
++    );
++    expect(mocks.installUpdate).toHaveBeenCalledWith("/cache/t3-updates/update.apk");
++    dispose();
++  });
++});
 diff --git a/apps/mobile/src/features/updates/releaseUpdateNotice.ts b/apps/mobile/src/features/updates/releaseUpdateNotice.ts
 new file mode 100644
-index 00000000..8a442410
+index 00000000..ca9d7112
 --- /dev/null
 +++ b/apps/mobile/src/features/updates/releaseUpdateNotice.ts
-@@ -0,0 +1,88 @@
-+import { CLI_RELEASES_PAGE_URL } from "@t3tools/shared/cliRelease";
+@@ -0,0 +1,314 @@
++import {
++  CLI_RELEASE_CHECKSUMS_FILE,
++  CLI_RELEASES_PAGE_URL,
++  cliReleaseAssetUrl,
++  parseChecksums,
++} from "@t3tools/shared/cliRelease";
 +import { compareSemverVersions } from "@t3tools/shared/semver";
 +import * as Application from "expo-application";
 +import Constants from "expo-constants";
++import { requireOptionalNativeModule } from "expo";
 +import { getMessages, msg } from "gt-react-native";
-+import { Platform } from "react-native";
++import { AppState, Platform } from "react-native";
 +
 +import * as Dialog from "../../components/ui/Dialog";
 +import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
++import {
++  clearReleaseUpdateProgress,
++  showReleaseUpdateProgress,
++  updateReleaseUpdateProgress,
++} from "./releaseUpdateProgress";
 +
 +export const LATEST_RELEASE_URL = `${CLI_RELEASES_PAGE_URL}/latest`;
 +
@@ -82,7 +866,60 @@ index 00000000..8a442410
 +const RELEASE_CHECK_DELAY_MS = 2_000;
 +const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 +
-+async function fetchLatestReleaseVersion(signal: AbortSignal): Promise<string | null> {
++export interface ReleaseUpdateInfo {
++  readonly version: string;
++  readonly apkFileName: string;
++  readonly apkUrl: string;
++  readonly checksumUrl: string;
++}
++
++export interface ShizukuStatus {
++  readonly installed: boolean;
++  readonly running: boolean;
++  readonly permissionGranted: boolean;
++}
++
++export interface ReleaseUpdateProgressEvent {
++  readonly stage?: string;
++  readonly progress?: number;
++}
++
++export interface AppUpdaterNative {
++  getShizukuStatus(): ShizukuStatus;
++  openShizuku(): boolean;
++  clearDownloadedUpdate(): void;
++  requestShizukuPermission(): Promise<boolean>;
++  downloadUpdate(url: string, expectedSha256: string): Promise<string>;
++  installUpdate(path: string): Promise<void>;
++  addListener(
++    event: "onUpdateProgress",
++    listener: (event: ReleaseUpdateProgressEvent) => void,
++  ): { remove(): void };
++}
++
++export function getAppUpdaterNative(): AppUpdaterNative | null {
++  try {
++    return requireOptionalNativeModule<AppUpdaterNative>("T3AppUpdater");
++  } catch {
++    return null;
++  }
++}
++
++export function releaseInfoFromTag(tagName: string): ReleaseUpdateInfo | null {
++  const version = tagName.replace(/^v/, "");
++  if (!SEMVER_PATTERN.test(version)) return null;
++  const apkFileName = `t3code-unplugged-${version}-android.apk`;
++  return {
++    version,
++    apkFileName,
++    apkUrl: cliReleaseAssetUrl(version, apkFileName),
++    checksumUrl: cliReleaseAssetUrl(version, CLI_RELEASE_CHECKSUMS_FILE),
++  };
++}
++
++export async function fetchLatestReleaseInfo(
++  signal: AbortSignal,
++): Promise<ReleaseUpdateInfo | null> {
 +  const response = await fetch(LATEST_RELEASE_URL, {
 +    signal,
 +    headers: { Accept: "application/json" },
@@ -91,14 +928,159 @@ index 00000000..8a442410
 +  const body: unknown = await response.json();
 +  if (typeof body !== "object" || body === null) return null;
 +  const tagName = (body as { readonly tag_name?: unknown }).tag_name;
-+  if (typeof tagName !== "string") return null;
-+  const version = tagName.replace(/^v/, "");
-+  return SEMVER_PATTERN.test(version) ? version : null;
++  return typeof tagName === "string" ? releaseInfoFromTag(tagName) : null;
++}
++
++async function fetchUpdateChecksum(info: ReleaseUpdateInfo): Promise<string> {
++  const controller = new AbortController();
++  const timeout = setTimeout(() => controller.abort(), RELEASE_CHECK_TIMEOUT_MS);
++  try {
++    const response = await fetch(info.checksumUrl, {
++      signal: controller.signal,
++      headers: { Accept: "text/plain" },
++    });
++    if (!response.ok) {
++      throw new Error(`Could not load the update checksum (HTTP ${response.status}).`);
++    }
++    const checksum = parseChecksums(await response.text()).get(info.apkFileName);
++    if (!checksum) {
++      throw new Error("The release does not list an Android update.");
++    }
++    return checksum;
++  } catch (error) {
++    if (controller.signal.aborted) {
++      throw new Error("Could not load the update checksum.");
++    }
++    throw error;
++  } finally {
++    clearTimeout(timeout);
++  }
++}
++
++async function flushPendingWrites(): Promise<void> {
++  await Promise.allSettled([
++    import("../../state/use-composer-drafts").then((drafts) => drafts.flushComposerDrafts()),
++    import("../../state/thread-outbox").then((outbox) => outbox.flushThreadOutbox()),
++  ]);
++}
++
++function readShizukuStatus(updater: AppUpdaterNative): ShizukuStatus | null {
++  try {
++    return updater.getShizukuStatus();
++  } catch {
++    return null;
++  }
++}
++
++async function showPermissionRequired(): Promise<void> {
++  const m = await getMessages();
++  Dialog.alert(
++    m(msg`Shizuku permission required`),
++    m(msg`Allow T3 Code in Shizuku to install updates automatically.`),
++    [
++      { text: m(msg("Cancel")), style: "cancel" },
++      {
++        text: m(msg("Open release page")),
++        onPress: () => void tryOpenExternalUrl(LATEST_RELEASE_URL),
++      },
++    ],
++    { cancelable: true },
++  );
++}
++
++export async function startShizukuUpdate(
++  updater: AppUpdaterNative,
++  info: ReleaseUpdateInfo,
++): Promise<void> {
++  const status = readShizukuStatus(updater);
++  if (status === null || !status.running) {
++    const m = await getMessages();
++    Dialog.alert(
++      m(msg`Shizuku is not running`),
++      m(msg`Start Shizuku, then try installing the update again.`),
++      [
++        { text: m(msg("Cancel")), style: "cancel" },
++        {
++          text: m(msg("Open Shizuku")),
++          onPress: () => {
++            if (!updater.openShizuku()) {
++              void tryOpenExternalUrl(LATEST_RELEASE_URL);
++              return;
++            }
++            const subscription = AppState.addEventListener("change", (state) => {
++              if (state !== "active") return;
++              subscription.remove();
++              setTimeout(() => void startShizukuUpdate(updater, info), 300);
++            });
++          },
++        },
++      ],
++      { cancelable: true },
++    );
++    return;
++  }
++  if (!status.permissionGranted) {
++    let granted = false;
++    try {
++      granted = await updater.requestShizukuPermission();
++    } catch {
++      granted = false;
++    }
++    if (!granted) {
++      await showPermissionRequired();
++      return;
++    }
++  }
++
++  const subscription = updater.addListener("onUpdateProgress", (event) => {
++    if (event.stage === "installing") {
++      updateReleaseUpdateProgress({ stage: "installing", progress: null });
++    } else if (event.stage === "verifying") {
++      updateReleaseUpdateProgress({ stage: "verifying", progress: null });
++    } else {
++      const progress =
++        typeof event.progress === "number" && event.progress >= 0 ? event.progress : null;
++      updateReleaseUpdateProgress({ stage: "downloading", progress });
++    }
++  });
++  showReleaseUpdateProgress(info.version);
++
++  try {
++    const checksum = await fetchUpdateChecksum(info);
++    const path = await updater.downloadUpdate(info.apkUrl, checksum);
++    updateReleaseUpdateProgress({ stage: "verifying", progress: null });
++    await flushPendingWrites();
++    await updater.installUpdate(path);
++    clearReleaseUpdateProgress();
++  } catch (error) {
++    clearReleaseUpdateProgress();
++    const m = await getMessages();
++    const message =
++      error instanceof Error && error.message.trim().length > 0
++        ? error.message
++        : m(msg("The update could not be installed."));
++    Dialog.alert(
++      m(msg`Update failed`),
++      message,
++      [
++        { text: m(msg("Close")), style: "cancel" },
++        {
++          text: m(msg("Open release page")),
++          onPress: () => void tryOpenExternalUrl(LATEST_RELEASE_URL),
++        },
++      ],
++      { cancelable: true },
++    );
++  } finally {
++    clearReleaseUpdateProgress();
++    subscription.remove();
++  }
 +}
 +
 +/**
 + * Prompts on launch when this repository has a newer Android release. The
-+ * unplugged APK ships outside any store, so this is its only update prompt;
++ * unplugged APK ships outside any store, so this is its only update prompt.
++ * With Shizuku available, the button downloads and installs the APK; otherwise
 + * Download opens the newest release page.
 + */
 +export function installReleaseUpdateNotice(): () => void {
@@ -108,31 +1090,48 @@ index 00000000..8a442410
 +    Constants.expoConfig?.version ?? Application.nativeApplicationVersion ?? "0.0.0";
 +  if (!SEMVER_PATTERN.test(currentVersion)) return () => {};
 +
++  const updater = getAppUpdaterNative();
++  if (updater !== null) {
++    try {
++      updater.clearDownloadedUpdate();
++    } catch {
++      // Best-effort cleanup of a downloaded APK left from a killed install.
++    }
++  }
++
 +  let disposed = false;
 +  const controller = new AbortController();
 +  const timeout = setTimeout(() => controller.abort(), RELEASE_CHECK_TIMEOUT_MS);
 +
 +  const check = async () => {
 +    try {
-+      const latestVersion = await fetchLatestReleaseVersion(controller.signal);
++      const release = await fetchLatestReleaseInfo(controller.signal);
 +      if (
 +        disposed ||
-+        latestVersion === null ||
-+        compareSemverVersions(latestVersion, currentVersion) <= 0
++        release === null ||
++        compareSemverVersions(release.version, currentVersion) <= 0
 +      ) {
 +        return;
 +      }
++      const shizukuStatus = updater === null ? null : readShizukuStatus(updater);
++      const canAutoInstall = shizukuStatus?.installed === true;
 +      const m = await getMessages();
 +      Dialog.alert(
 +        m(msg`Update available`),
 +        m(
-+          msg`T3 Code ${{ latest: latestVersion }} is available. You have ${{ current: currentVersion }}.`,
++          msg`T3 Code ${{ latest: release.version }} is available. You have ${{ current: currentVersion }}.`,
 +        ),
 +        [
 +          { text: m(msg("Later")), style: "cancel" },
 +          {
-+            text: m(msg("Download")),
-+            onPress: () => void tryOpenExternalUrl(LATEST_RELEASE_URL),
++            text: canAutoInstall ? m(msg("Download & install")) : m(msg("Download")),
++            onPress: () => {
++              if (canAutoInstall && updater !== null) {
++                void startShizukuUpdate(updater, release);
++              } else {
++                void tryOpenExternalUrl(LATEST_RELEASE_URL);
++              }
++            },
 +          },
 +        ],
 +        { cancelable: true },
@@ -152,4 +1151,65 @@ index 00000000..8a442410
 +    clearTimeout(timeout);
 +    controller.abort();
 +  };
++}
+diff --git a/apps/mobile/src/features/updates/releaseUpdateProgress.ts b/apps/mobile/src/features/updates/releaseUpdateProgress.ts
+new file mode 100644
+index 00000000..b26239ac
+--- /dev/null
++++ b/apps/mobile/src/features/updates/releaseUpdateProgress.ts
+@@ -0,0 +1,55 @@
++import { useSyncExternalStore } from "react";
++
++export type ReleaseUpdateStage = "downloading" | "verifying" | "installing";
++
++export interface ReleaseUpdateProgress {
++  readonly stage: ReleaseUpdateStage;
++  readonly version: string;
++  /** 0..1 for a known download percentage, or null when progress is indeterminate. */
++  readonly progress: number | null;
++}
++
++let current: ReleaseUpdateProgress | null = null;
++const listeners = new Set<() => void>();
++
++function publish(next: ReleaseUpdateProgress | null): void {
++  current = next;
++  for (const listener of listeners) listener();
++}
++
++export function showReleaseUpdateProgress(version: string): void {
++  publish({ stage: "downloading", version, progress: null });
++}
++
++export function updateReleaseUpdateProgress(
++  update:
++    | { readonly stage: "downloading"; readonly progress: number | null }
++    | { readonly stage: "verifying"; readonly progress: number | null }
++    | { readonly stage: "installing"; readonly progress: number | null },
++): void {
++  if (current === null) return;
++  publish({ ...current, ...update });
++}
++
++export function clearReleaseUpdateProgress(): void {
++  if (current !== null) publish(null);
++}
++
++export function subscribeReleaseUpdateProgress(listener: () => void): () => void {
++  listeners.add(listener);
++  return () => {
++    listeners.delete(listener);
++  };
++}
++
++export function getReleaseUpdateProgress(): ReleaseUpdateProgress | null {
++  return current;
++}
++
++export function useReleaseUpdateProgress(): ReleaseUpdateProgress | null {
++  return useSyncExternalStore(
++    subscribeReleaseUpdateProgress,
++    getReleaseUpdateProgress,
++    getReleaseUpdateProgress,
++  );
 +}
