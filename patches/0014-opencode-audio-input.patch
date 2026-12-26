@@ -280,7 +280,7 @@ index 00000000000..e5df4fa9e37
 --- /dev/null
 +++ b/packages/provider-opencode/src/server/attachments.ts
 @@ -0,0 +1,59 @@
-+import type { ChatAttachment } from "@t3tools/contracts";
++import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 +
 +/** Same 20 MiB cap OpenCode accepts for an inline native file part. */
 +export const OPENCODE_NATIVE_FILE_PART_MAX_BYTES = 20 * 1024 * 1024;
@@ -425,18 +425,9 @@ index b5a35760eb9..970a03c66ff 100644
            released: model.time.released,
            deprecated: model.status === "deprecated",
 diff --git a/packages/provider-opencode/src/server/status.test.ts b/packages/provider-opencode/src/server/status.test.ts
-index 90cf2365755..8e883629ebb 100644
 --- a/packages/provider-opencode/src/server/status.test.ts
 +++ b/packages/provider-opencode/src/server/status.test.ts
-@@ -23,6 +23,7 @@ import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
- import * as OpenCodeServerOwner from "./OpenCodeServerOwner.ts";
- import {
-   checkOpenCodeProviderStatus,
-+  openCode2ProviderModels,
-   makeOpenCode2CatalogWatch,
-   makeOpenCode2ModelLoader,
-   type OpenCode2Model,
-@@ -634,6 +635,131 @@ it.layer(layerTest)("checkOpenCodeProviderStatus", (it) => {
+@@ -646,6 +646,131 @@
      }),
    );
  
@@ -569,10 +560,9 @@ index 90cf2365755..8e883629ebb 100644
      Effect.gen(function* () {
        const releases = [
 diff --git a/packages/provider-opencode/src/server/status.ts b/packages/provider-opencode/src/server/status.ts
-index f7b8dd3f883..949559daee3 100644
 --- a/packages/provider-opencode/src/server/status.ts
 +++ b/packages/provider-opencode/src/server/status.ts
-@@ -22,6 +22,7 @@ import * as Stream from "effect/Stream";
+@@ -21,6 +21,7 @@
  import * as SubscriptionRef from "effect/SubscriptionRef";
  
  import { createModelCapabilities, DEFAULT_VARIANT_CHOICE_ID } from "@t3tools/shared/model";
@@ -580,7 +570,7 @@ index f7b8dd3f883..949559daee3 100644
  import {
    brokenVersionDetail,
    noCompatibilityPolicy,
-@@ -270,6 +271,19 @@ const DEFAULT_OPENCODE_MODEL_CAPABILITIES: ModelCapabilities = createModelCapabi
+@@ -269,6 +270,19 @@
    ],
  });
  
@@ -600,7 +590,7 @@ index f7b8dd3f883..949559daee3 100644
  function openCodeCapabilitiesForModel(input: {
    readonly providerID: string;
    readonly model: ProviderListResponse["all"][number]["models"][string];
-@@ -396,6 +410,7 @@ function flattenOpenCodeModels(
+@@ -398,6 +412,7 @@
            name,
            ...(subProvider ? { subProvider } : {}),
            isCustom: false,
@@ -608,15 +598,17 @@ index f7b8dd3f883..949559daee3 100644
            capabilities: openCodeCapabilitiesForModel({
              providerID: provider.id,
              model,
-@@ -527,7 +542,64 @@ export const makePendingOpenCodeProvider = Effect.fn(
+@@ -529,11 +544,68 @@
  export interface OpenCode2Model extends OpenCodeRelease {
    readonly name: string;
    readonly providerName?: string;
 +  readonly package?: string;
    readonly variants: ReadonlyArray<{ readonly id: string }>;
 +  readonly supportsAudioInput?: boolean;
-+}
-+
+   /** The model OpenCode itself would start a session with. */
+   readonly isDefault?: boolean | undefined;
+ }
+ 
 +// OpenCode 2.6.7 and earlier only forward audio on Gemini and Responses APIs.
 +// anomalyco/opencode#70819 replaces that hardcoded gate with per-protocol media
 +// support; bump this to the first release containing the change.
@@ -670,10 +662,12 @@ index f7b8dd3f883..949559daee3 100644
 +    return true;
 +  }
 +  return model.package !== undefined && openCode2PackageSupportsAudio(model.package);
- }
- 
++}
++
  // Sub-provider names distinguish overlapping catalog entries.
-@@ -550,6 +622,8 @@ const catalogFingerprint = (models: ReadonlyArray<OpenCode2Model>) =>
+ function subProviderLabelFor(input: {
+   readonly providerID: string;
+@@ -554,6 +626,8 @@
          model.name,
          model.providerName,
          model.variants.map((variant) => variant.id).toSorted(),
@@ -682,7 +676,7 @@ index f7b8dd3f883..949559daee3 100644
          model.family,
          model.released,
          model.deprecated,
-@@ -794,7 +868,7 @@ const openCode2ReadyMessage = (version: string, count: number) =>
+@@ -799,7 +873,7 @@
  /** A catalog read after the check reports the same health the check would have. */
  export const withOpenCode2Catalog = (
    snapshot: ServerProvider,
@@ -691,7 +685,7 @@ index f7b8dd3f883..949559daee3 100644
    catalog: ReadonlyArray<OpenCode2Model>,
  ): ServerProvider =>
    snapshot.version === null || snapshot.status === "error" || snapshot.status === "disabled"
-@@ -804,7 +878,15 @@ export const withOpenCode2Catalog = (
+@@ -809,7 +883,15 @@
          status: "ready",
          auth: { ...snapshot.auth, status: "authenticated" },
          message: openCode2ReadyMessage(snapshot.version, catalog.length),
@@ -708,26 +702,26 @@ index f7b8dd3f883..949559daee3 100644
        };
  
  export interface OpenCode2Workspace {
-@@ -919,6 +1001,8 @@ function openCode2ModelCapabilities(model: OpenCode2Model): ModelCapabilities {
+@@ -925,6 +1007,8 @@
  export function openCode2ProviderModels(
    settings: Pick<OpenCodeSettings, "customModels">,
    catalog: ReadonlyArray<OpenCode2Model>,
 +  version?: string | null,
 +  audioBridge = false,
  ): ReadonlyArray<ServerProviderModel> {
-   return providerModelsFromSettings(
-     markOpenCodeLegacy(
-@@ -930,6 +1014,9 @@ export function openCode2ProviderModels(
+   // OpenCode lists newest first and falls back to its first text model, so without its answer
+   // the listed order beats the name sort below, which would put any "B..." model first.
+@@ -939,6 +1023,9 @@
              name: model.name,
              ...(subProvider ? { subProvider } : {}),
              isCustom: false,
 +            ...(openCode2ModelAllowsAudioInput(model, version, audioBridge)
 +              ? { supportsAudioInput: true }
 +              : {}),
+             ...(model === defaultModel ? { isDefault: true } : {}),
              capabilities: openCode2ModelCapabilities(model),
            },
-           release: model,
-@@ -986,7 +1073,12 @@ const checkOpenCode2 = Effect.fn("checkOpenCode2")(function* (
+@@ -996,7 +1083,12 @@
      presentation: OPENCODE_2_PRESENTATION,
      enabled: true,
      checkedAt,

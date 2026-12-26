@@ -1,16 +1,16 @@
 diff --git a/apps/web/src/components/settings/DiagnosticsSettings.tsx b/apps/web/src/components/settings/DiagnosticsSettings.tsx
-index 094ca870..c0554339 100644
+index d0b30ef5..9a6d46d0 100644
 --- a/apps/web/src/components/settings/DiagnosticsSettings.tsx
 +++ b/apps/web/src/components/settings/DiagnosticsSettings.tsx
-@@ -58,7 +58,6 @@ import {
- import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
+@@ -60,7 +60,6 @@ import {
+ import { SettingsLoadingNotice, SettingsPageContainer, SettingsSection } from "./settingsLayout";
  import { useAtomCommand } from "../../state/use-atom-command";
  import { useSettingsScope } from "./SettingsScopeContext";
 -import { TelemetryExportSettings } from "./TelemetryExportSettings";
  import { SharedTooltipTrigger } from "../ui/shared-tooltip";
  
  function RelativeTimeNoWrap(props: { value: DateTime.Utc }) {
-@@ -840,18 +839,6 @@ function DiagnosticsSettingsBody() {
+@@ -858,18 +857,6 @@ function DiagnosticsSettingsBody() {
    const isInitialLoading = isPending && data === null;
    const isProcessInitialLoading = isProcessPending && processData === null;
    const isResourceInitialLoading = isResourcePending && resourceData === null;
@@ -29,7 +29,7 @@ index 094ca870..c0554339 100644
    const signalProcess = async (pid: number, signal: ServerProcessSignal) => {
      const targetEnvironmentId = environmentId;
      const process = processData?.processes.find((entry) => entry.pid === pid);
-@@ -1385,7 +1372,6 @@ function DiagnosticsSettingsBody() {
+@@ -1411,7 +1398,6 @@ function DiagnosticsSettingsBody() {
            <EmptyRows label={isInitialLoading ? gt`Loading span names...` : gt`No spans found.`} />
          )}
        </SettingsSection>
@@ -38,10 +38,10 @@ index 094ca870..c0554339 100644
    );
  }
 diff --git a/apps/web/src/components/settings/settingsSearch.ts b/apps/web/src/components/settings/settingsSearch.ts
-index f0605f10..95c6c9c1 100644
+index a00f440c..15e1a0a6 100644
 --- a/apps/web/src/components/settings/settingsSearch.ts
 +++ b/apps/web/src/components/settings/settingsSearch.ts
-@@ -1120,14 +1120,6 @@ const SETTINGS_SEARCH_ITEMS = [
+@@ -1224,14 +1224,6 @@ const SETTINGS_SEARCH_ITEMS = [
      to: "/settings/about",
      searchTerms: [msg("Legal"), msg("telemetry analytics usage data tracking legal opt out")],
    },
@@ -57,10 +57,10 @@ index f0605f10..95c6c9c1 100644
      id: "diagnostics",
      title: msg("Diagnostics"),
 diff --git a/packages/shared/src/otelEnvironment.ts b/packages/shared/src/otelEnvironment.ts
-index a28610c9..0606681d 100644
+index 70ff6334..b297f722 100644
 --- a/packages/shared/src/otelEnvironment.ts
 +++ b/packages/shared/src/otelEnvironment.ts
-@@ -268,7 +268,7 @@ const sdkFlags = {
+@@ -274,7 +274,7 @@ const sdkFlags = {
    ),
  };
  
@@ -69,7 +69,7 @@ index a28610c9..0606681d 100644
    ...sdkFlags,
    resource: resourceAttributes,
    generic: settings("OTEL_EXPORTER_OTLP_"),
-@@ -318,6 +318,19 @@ export const load: Effect.Effect<OtelEnvironment> = Config.all({
+@@ -324,6 +324,19 @@ export const load: Effect.Effect<OtelEnvironment> = Config.all({
    Effect.orDie,
  );
  
@@ -89,26 +89,26 @@ index a28610c9..0606681d 100644
  // Variables CI services set on their runners. `CI=false` or `CI=0` means not CI.
  const CI_VARIABLES = [
    "CI",
-@@ -346,21 +359,9 @@ export const isCiEnvironment = (env: Readonly<Record<string, string | undefined>
- export const isDoNotTrackSet = (env: Readonly<Record<string, string | undefined>>) =>
-   T3CODE_TRUE.includes(env.DO_NOT_TRACK?.trim().toLowerCase() ?? "");
+@@ -392,21 +405,9 @@ export function resolveTelemetryStatus(input: {
+   return { effectiveTier: configuredTier, configuredTier };
+ }
  
--export const isRelayTracingEnabled = (env: Readonly<Record<string, string | undefined>>) =>
--  Config.all({
--    ...sdkFlags,
--    telemetry: flag("T3CODE_TELEMETRY_ENABLED", T3CODE_TRUE, T3CODE_FALSE, String),
--  }).pipe(
+-/** Relay traces follow the telemetry tier, and the OTel SDK kill switches also stop them. */
+-export const isRelayTracingEnabled = (
+-  env: Readonly<Record<string, string | undefined>>,
+-  telemetry?: Omit<Parameters<typeof resolveTelemetryStatus>[0], "env">,
+-) =>
+-  Config.all(sdkFlags).pipe(
 -    Effect.map(
--      ({ telemetry, t3, spec }) =>
--        (telemetry.value ?? !isCiEnvironment(env)) &&
--        !isDoNotTrackSet(env) &&
+-      ({ t3, spec }) =>
+-        resolveTelemetryStatus({ env, ...telemetry }).effectiveTier !== "off" &&
 -        !(t3.value ?? spec.value ?? false),
 -    ),
 -    Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env))),
 -    Effect.orDie,
 -    Effect.runSync,
 -  );
-+export const isRelayTracingEnabled = (_env: Readonly<Record<string, string | undefined>>) =>
++export const isRelayTracingEnabled = (_env: Readonly<Record<string, string | undefined>>, _telemetry?: Omit<Parameters<typeof resolveTelemetryStatus>[0], "env">) =>
 +  // Unplugged build: relay tracing is removed.
 +  false;
  
