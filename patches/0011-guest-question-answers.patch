@@ -1,28 +1,21 @@
 diff --git a/apps/server/src/guest/GuestShareService.test.ts b/apps/server/src/guest/GuestShareService.test.ts
-index cdda6aab..b578c987 100644
 --- a/apps/server/src/guest/GuestShareService.test.ts
 +++ b/apps/server/src/guest/GuestShareService.test.ts
-@@ -5,15 +5,19 @@ import {
-   ChatAttachmentId,
+@@ -4,9 +4,13 @@
+ import {
    CommandId,
    EventId,
 +  GuestShareId,
-   GUEST_SHARE_TTL_MS,
-   type GuestStreamEvent,
    MessageId,
 +  NodeId,
-   type OrchestrationV2ThreadHistoryPage,
-   type OrchestrationV2TurnItem,
    ProjectId,
-   ProviderDriverKind,
-   ProviderInstanceId,
 +  ProviderSessionId,
    RunId,
 +  RuntimeRequestId,
-   type ServerDirectEndpoint,
    ThreadId,
    TurnItemId,
-@@ -198,6 +202,126 @@ const shareThreadFor = Effect.fn(function* (threadId: ThreadId, overLan = false)
+ } from "@t3tools/contracts/baseSchemas";
+@@ -195,6 +199,126 @@
  });
  const shareThread = shareThreadFor(threadId);
  
@@ -149,7 +142,7 @@ index cdda6aab..b578c987 100644
  it.effect("spends an invite once and ends the guest stream when the owner stops sharing", () =>
    Effect.gen(function* () {
      const { orchestrator, guestShares, credential } = yield* shareThread;
-@@ -292,6 +416,70 @@ it.effect("starts a stream with the runs and items already in the thread", () =>
+@@ -289,6 +413,70 @@
    }).pipe(Effect.provide(layerTest)),
  );
  
@@ -221,18 +214,17 @@ index cdda6aab..b578c987 100644
    Effect.gen(function* () {
      const { guestShares, credential: replaced } = yield* shareThread;
 diff --git a/apps/server/src/guest/GuestShareService.ts b/apps/server/src/guest/GuestShareService.ts
-index 0fb5df79..466d56b7 100644
 --- a/apps/server/src/guest/GuestShareService.ts
 +++ b/apps/server/src/guest/GuestShareService.ts
-@@ -9,6 +9,7 @@ import {
+@@ -13,6 +13,7 @@
+   type GuestShareCreateInput,
    type GuestShareCreateResult,
-   GuestShareId,
    guestShareAutoApproves,
 +  type GuestAnswerRequest,
    type GuestRedeemRequest,
-   type GuestStreamEvent,
    type GuestSubmitRequest,
-@@ -77,6 +78,7 @@ import * as DocumentText from "../provider/DocumentText.ts";
+ } from "@t3tools/contracts/guestShare";
+@@ -81,6 +82,7 @@
  import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
  import * as ServerSettings from "../serverSettings.ts";
  import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
@@ -240,7 +232,7 @@ index 0fb5df79..466d56b7 100644
  import { guestShareView, guestThreadModel } from "./guestView.ts";
  import {
    classifyGuestUploads,
-@@ -113,6 +115,7 @@ const GUEST_ACCESS_MESSAGES = {
+@@ -117,6 +119,7 @@
    ...GUEST_FAILURE,
    invalid: "This guest link is not valid.",
    stale_page: "This page is for an older guest link. Reload it to continue.",
@@ -248,7 +240,7 @@ index 0fb5df79..466d56b7 100644
    unavailable: "This item is not available.",
    rejected: "The owner's server rejected this request.",
    empty: "Write a message or attach a file.",
-@@ -132,6 +135,7 @@ export class GuestShareAccessError extends Schema.TaggedError<GuestShareAccessEr
+@@ -136,6 +139,7 @@
        "used",
        "busy",
        "stale_page",
@@ -256,7 +248,7 @@ index 0fb5df79..466d56b7 100644
        "unavailable",
        "rejected",
        "empty",
-@@ -190,6 +194,11 @@ export class GuestShareService extends Context.Service<
+@@ -194,6 +198,11 @@
        request: GuestSubmitRequest,
        uploads: ReadonlyArray<GuestUpload>,
      ) => Effect.Effect<void, GuestShareAccessError>;
@@ -268,7 +260,7 @@ index 0fb5df79..466d56b7 100644
      readonly stream: (
        session: string,
        options?: {
-@@ -608,6 +617,56 @@ const make = Effect.gen(function* () {
+@@ -615,6 +624,56 @@
      });
    });
  
@@ -325,7 +317,7 @@ index 0fb5df79..466d56b7 100644
    const endsShareFor = (shareId: GuestShareId) => (event: OrchestrationV2DomainEvent) => {
      if (event.type === "thread.archived" || event.type === "thread.deleted") return true;
      const updated = threadOf(event);
-@@ -986,6 +1045,7 @@ const make = Effect.gen(function* () {
+@@ -995,6 +1054,7 @@
      redeem,
      check,
      submit,
@@ -415,8 +407,9 @@ new file mode 100644
 index 00000000..751c6c33
 --- /dev/null
 +++ b/apps/server/src/guest/guestAnswers.ts
-@@ -0,0 +1,49 @@
-+import type { GuestInputAnswers, OrchestrationV2UserInputQuestion } from "@t3tools/contracts";
+@@ -0,0 +1,50 @@
++import type { GuestInputAnswers } from "@t3tools/contracts/guestShare";
++import type { OrchestrationV2UserInputQuestion } from "@t3tools/contracts/orchestrationV2";
 +
 +type AnswerableQuestion = Pick<
 +  OrchestrationV2UserInputQuestion,
@@ -466,24 +459,24 @@ index 00000000..751c6c33
 +  return true;
 +}
 diff --git a/apps/server/src/guest/http.ts b/apps/server/src/guest/http.ts
-index 98d5278b..e4ff7dea 100644
 --- a/apps/server/src/guest/http.ts
 +++ b/apps/server/src/guest/http.ts
-@@ -1,4 +1,5 @@
+@@ -1,5 +1,6 @@
+ import { isProviderSendTurnSupportedImageMimeType } from "@t3tools/contracts/chatAttachment";
  import {
 +  GUEST_ANSWER_ROUTE,
    GUEST_ATTACHMENT_ROUTE,
    GUEST_COMMAND_OUTPUT_ROUTE,
    GUEST_HISTORY_ROUTE,
-@@ -10,6 +11,7 @@ import {
+@@ -11,6 +12,7 @@
    GUEST_MESSAGE_MAX_ATTACHMENT_BYTES,
    GUEST_MESSAGE_MAX_ATTACHMENTS,
    GUEST_SHARE_TTL_MS,
 +  GuestAnswerRequest,
    GuestRedeemRequest,
-   GuestStreamEvent,
    GuestSubmitRequest,
-@@ -44,6 +46,7 @@ const FILE_HEADERS = {
+   guestSessionCookieName,
+@@ -49,6 +51,7 @@
  
  const decodeRedeem = Schema.decodeUnknownEffect(GuestRedeemRequest);
  const decodeSubmit = Schema.decodeUnknownEffect(GuestSubmitRequest);
@@ -491,7 +484,7 @@ index 98d5278b..e4ff7dea 100644
  // The owner's thread types hold DateTime values; the JSON codec writes them as strings.
  const encodeStreamEvent = Schema.encodeEffect(
    Schema.fromJsonString(Schema.toCodecJson(GuestStreamEvent)),
-@@ -201,6 +204,23 @@ const submitRoute = HttpRouter.add(
+@@ -206,6 +209,23 @@
    ),
  );
  
@@ -515,7 +508,7 @@ index 98d5278b..e4ff7dea 100644
  const streamRoute = HttpRouter.add(
    "GET",
    `${GUEST_ROUTE_PREFIX}/stream`,
-@@ -377,6 +397,7 @@ export const layer = Layer.mergeAll(
+@@ -382,6 +402,7 @@
    redeemRoute,
    sessionRoute,
    submitRoute,
@@ -524,10 +517,9 @@ index 98d5278b..e4ff7dea 100644
    renderRoute,
    itemRoute,
 diff --git a/apps/web/src/components/chat/GuestShareControls.tsx b/apps/web/src/components/chat/GuestShareControls.tsx
-index bdcbe8cb..7922fdb8 100644
 --- a/apps/web/src/components/chat/GuestShareControls.tsx
 +++ b/apps/web/src/components/chat/GuestShareControls.tsx
-@@ -157,7 +157,8 @@ function GuestShareDialog({
+@@ -155,7 +155,8 @@
              </T>{" "}
              {autoApprove
                ? gt`Their messages go straight to the agent.`
@@ -538,32 +530,33 @@ index bdcbe8cb..7922fdb8 100644
          </DialogHeader>
          <DialogPanel>
 diff --git a/apps/web/src/components/guest/GuestPage.browser.test.tsx b/apps/web/src/components/guest/GuestPage.browser.test.tsx
-index c37d3200..77c0d84c 100644
 --- a/apps/web/src/components/guest/GuestPage.browser.test.tsx
 +++ b/apps/web/src/components/guest/GuestPage.browser.test.tsx
-@@ -1,16 +1,21 @@
+@@ -1,5 +1,14 @@
+-import { GuestShareId, MessageId, RunId, TurnItemId } from "@t3tools/contracts/baseSchemas";
  import {
++  GuestShareId,
++  MessageId,
++  NodeId,
++  ProviderSessionId,
++  RunId,
++  RuntimeRequestId,
++  TurnItemId,
++} from "@t3tools/contracts/baseSchemas";
++import {
 +  GUEST_ANSWER_ROUTE,
    GUEST_COMMAND_OUTPUT_ROUTE,
    GUEST_HISTORY_ROUTE,
    GUEST_RENDER_ROUTE,
-   GuestShareId,
-   GuestStreamEvent,
-   MessageId,
-+  NodeId,
+@@ -8,6 +17,7 @@
+ import {
    OrchestrationV2ThreadHistoryPage,
-   ProviderDriverKind,
-+  ProviderSessionId,
-   RunId,
-+  RuntimeRequestId,
-   TurnItemId,
-   type GuestShareView,
    type OrchestrationV2Run,
 +  type OrchestrationV2RuntimeRequest,
    type OrchestrationV2TurnItem,
- } from "@t3tools/contracts";
- import * as DateTime from "effect/DateTime";
-@@ -134,6 +139,7 @@ const opening = (
+ } from "@t3tools/contracts/orchestrationV2";
+ import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+@@ -132,6 +142,7 @@
    runs: ReadonlyArray<OrchestrationV2Run>,
    turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
    historyCursor?: string,
@@ -571,7 +564,7 @@ index c37d3200..77c0d84c 100644
  ): ReadonlyArray<GuestStreamEvent> => [
    { type: "view", view },
    {
-@@ -146,6 +152,7 @@ const opening = (
+@@ -144,6 +155,7 @@
          ...fixture,
          runs,
          turnItems,
@@ -579,7 +572,7 @@ index c37d3200..77c0d84c 100644
          visibleTurnItems: turnItems.map((item, position) => ({
            position,
            visibility: "local",
-@@ -242,6 +249,88 @@ describe("GuestPage", () => {
+@@ -240,6 +252,88 @@
      await expect.element(screen.getByLabelText("Model: GPT-5.4")).toBeVisible();
    });
  
@@ -669,18 +662,17 @@ index c37d3200..77c0d84c 100644
      using _page = visit(`/guest?share=${SHARE_ID}`);
      using fetchSpy = vi
 diff --git a/apps/web/src/components/guest/GuestPage.tsx b/apps/web/src/components/guest/GuestPage.tsx
-index 4fc866bf..dba09d6f 100644
 --- a/apps/web/src/components/guest/GuestPage.tsx
 +++ b/apps/web/src/components/guest/GuestPage.tsx
-@@ -7,7 +7,6 @@ import {
+@@ -7,7 +7,6 @@
+   GUEST_NAME_MAX_LENGTH,
    GUEST_ROUTE_PREFIX,
    GUEST_SHARE_PARAM,
-   GuestMessageId,
 -  type GuestRedeemRequest,
-   type GuestShareView,
-   type GuestThreadModel,
-   OrchestrationV2ThreadHistoryPage,
-@@ -18,6 +17,7 @@ import {
+   type ThreadGuestMessage,
+   type ThreadGuestMessageStatus,
+ } from "@t3tools/contracts/guestShare";
+@@ -19,6 +18,7 @@
  import * as Option from "effect/Option";
  import * as Schema from "effect/Schema";
  import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
@@ -688,7 +680,7 @@ index 4fc866bf..dba09d6f 100644
  import {
    EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
    nextEarlierHistoryContinuationBudget,
-@@ -26,6 +26,7 @@ import { useFormattingLocale } from "~/i18n/I18nProvider";
+@@ -27,6 +27,7 @@
  import { ArrowUpIcon, PaperclipIcon, XIcon } from "lucide-react";
  import {
    useEffect,
@@ -696,7 +688,7 @@ index 4fc866bf..dba09d6f 100644
    useReducer,
    useRef,
    useState,
-@@ -54,6 +55,9 @@ import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
+@@ -55,6 +56,9 @@
  import { getDisplayModelName, getTriggerDisplayModelName } from "../chat/providerIconUtils";
  import type { TimelineRow } from "../chat/timelineRowContext";
  import { GuestHtmlRender } from "./GuestHtmlRender";
@@ -706,7 +698,7 @@ index 4fc866bf..dba09d6f 100644
  import { Button } from "../ui/button";
  import { Input } from "../ui/input";
  import {
-@@ -131,7 +135,6 @@ function takeGuestEntry(): GuestEntry {
+@@ -132,7 +136,6 @@
    return capturedEntry;
  }
  
@@ -714,7 +706,7 @@ index 4fc866bf..dba09d6f 100644
  const decodeHistoryPage = Schema.decodeUnknownOption(
    Schema.toCodecJson(OrchestrationV2ThreadHistoryPage),
  );
-@@ -160,34 +163,6 @@ async function fetchGuestHistoryPage(
+@@ -161,34 +164,6 @@
    }
  }
  
@@ -749,7 +741,7 @@ index 4fc866bf..dba09d6f 100644
  const STATUS_LABEL: Record<ThreadGuestMessageStatus, string | Msg> = {
    pending: msg("Waiting for approval"),
    sent: msg({ context: "message status" })`Sent`,
-@@ -463,6 +438,17 @@ function GuestThread({
+@@ -465,6 +440,17 @@
      openInNewTab(guestAttachmentUrl(shareId, file.id)),
    );
    const hostImageUrl = useStableCallback((path: string) => guestMediaUrl(shareId, path));
@@ -767,23 +759,23 @@ index 4fc866bf..dba09d6f 100644
    const renderHtmlRender = useStableCallback(
      (row: Extract<TimelineRow, { kind: "html-render" }>) => (
        <GuestHtmlRender itemId={row.id} reference={row.htmlRender} shareId={shareId} />
-@@ -504,6 +490,16 @@ function GuestThread({
-         >
-           {({ scrollToEnd }) => (
-             <div className={cn(LANE, "shrink-0 pb-4")}>
-+              <HostImageUrlContext value={hostImageUrl}>
-+                {pendingQuestion === null ? null : (
-+                  <GuestQuestionCard
-+                    key={pendingQuestion.requestId}
-+                    shareId={shareId}
-+                    prompt={pendingQuestion}
-+                    onAnswered={scrollToEnd}
-+                  />
-+                )}
-+              </HostImageUrlContext>
-               <GuestComposer shareId={shareId} model={model} onSent={scrollToEnd} />
-             </div>
-           )}
+@@ -507,6 +493,16 @@
+           >
+             {({ scrollToEnd }) => (
+               <div className={cn(LANE, "shrink-0 pb-4")}>
++                <HostImageUrlContext value={hostImageUrl}>
++                  {pendingQuestion === null ? null : (
++                    <GuestQuestionCard
++                      key={pendingQuestion.requestId}
++                      shareId={shareId}
++                      prompt={pendingQuestion}
++                      onAnswered={scrollToEnd}
++                    />
++                  )}
++                </HostImageUrlContext>
+                 <GuestComposer shareId={shareId} model={model} onSent={scrollToEnd} />
+               </div>
+             )}
 diff --git a/apps/web/src/components/guest/GuestQuestionCard.tsx b/apps/web/src/components/guest/GuestQuestionCard.tsx
 new file mode 100644
 index 00000000..7f0032f5
@@ -794,8 +786,8 @@ index 00000000..7f0032f5
 +  GUEST_MESSAGE_MAX_LENGTH,
 +  GUEST_SHARE_PARAM,
 +  type GuestAnswerRequest,
-+  type GuestShareView,
-+} from "@t3tools/contracts";
++} from "@t3tools/contracts/guestShare";
++import type { GuestShareView } from "@t3tools/contracts/guestStream";
 +import {
 +  buildPendingUserInputAnswers,
 +  setPendingUserInputCustomAnswer,
@@ -1042,7 +1034,7 @@ index 00000000..c4a3311c
 --- /dev/null
 +++ b/apps/web/src/components/guest/guestRequests.ts
 @@ -0,0 +1,36 @@
-+import { GUEST_ROUTE_PREFIX } from "@t3tools/contracts";
++import { GUEST_ROUTE_PREFIX } from "@t3tools/contracts/guestShare";
 +import * as Option from "effect/Option";
 +import * as Schema from "effect/Schema";
 +import { getMessages, msg } from "gt-react";

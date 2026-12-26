@@ -1,8 +1,7 @@
 diff --git a/apps/server/vite.config.ts b/apps/server/vite.config.ts
-index 27abc526..e627f3e3 100644
 --- a/apps/server/vite.config.ts
 +++ b/apps/server/vite.config.ts
-@@ -86,6 +86,11 @@ export default mergeConfig(
+@@ -99,6 +99,11 @@
            dependsOn: ["@t3tools/web#build"],
            cache: false,
          },
@@ -14,34 +13,45 @@ index 27abc526..e627f3e3 100644
        },
      },
      pack: {
+diff --git a/apps/web/tsconfig.json b/apps/web/tsconfig.json
+--- a/apps/web/tsconfig.json
++++ b/apps/web/tsconfig.json
+@@ -6,7 +6,7 @@
+     "erasableSyntaxOnly": false,
+     "verbatimModuleSyntax": false,
+     "jsx": "react-jsx",
+-    "lib": ["ES2023", "ES2024.Promise", "ESNext.Disposable", "DOM", "DOM.Iterable"],
++    "lib": ["ES2023", "ES2024", "ES2024.Promise", "ESNext.Disposable", "DOM", "DOM.Iterable"],
+     "paths": {
+       "~/*": ["./src/*"],
+       // Words' entry compiles its WebAssembly on import; these reach its parts without doing so.
 diff --git a/apps/web/vite.config.ts b/apps/web/vite.config.ts
-index 863d4548..6a211bc9 100644
 --- a/apps/web/vite.config.ts
 +++ b/apps/web/vite.config.ts
-@@ -419,7 +419,13 @@ export default defineConfig(({ command, mode }) => {
-       : pkg.version);
-   return {
-     run: {
--      tasks: {},
-+      tasks: {
+@@ -434,6 +434,11 @@
+             untrackedEnv: ["GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY"],
+           },
+         },
 +        // A local tsbuildinfo is leftover build state, not a typecheck input.
 +        typecheck: {
 +          command: "effect-tsgo tsrs --noEmit",
 +          cache: { input: [{ auto: true }, "!*.tsbuildinfo"] },
 +        },
-+      },
+       },
      },
      assetsInclude: ["**/*.wasm"],
-     plugins: [
-diff --git a/packages/shared/package.json b/packages/shared/package.json
-index 5d605bbd..8d2256d2 100644
---- a/packages/shared/package.json
-+++ b/packages/shared/package.json
-@@ -804,6 +804,7 @@
-     }
-   },
-   "scripts": {
-+    "typecheck": "effect-tsgo tsrs --noEmit",
-     "test": "vp test run --config ../../vite.config.ts --dir ."
-   },
-   "dependencies": {
+diff --git a/packages/shared/vite.config.ts b/packages/shared/vite.config.ts
+--- a/packages/shared/vite.config.ts
++++ b/packages/shared/vite.config.ts
+@@ -4,6 +4,11 @@
+ export default defineConfig({
+   run: {
+     tasks: {
++      // A local tsbuildinfo is leftover build state, not a typecheck input.
++      typecheck: {
++        command: "effect-tsgo tsrs --noEmit",
++        cache: { input: [{ auto: true }, "!*.tsbuildinfo"] },
++      },
+       test: {
+         command: "vp test run --config ../../vite.config.ts --dir .",
+         cache: {
