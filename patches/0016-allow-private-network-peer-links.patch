@@ -1,0 +1,132 @@
+diff --git a/apps/server/src/peer/PeerLinks.test.ts b/apps/server/src/peer/PeerLinks.test.ts
+index b3d08396..9be3f233 100644
+--- a/apps/server/src/peer/PeerLinks.test.ts
++++ b/apps/server/src/peer/PeerLinks.test.ts
+@@ -116,6 +116,32 @@ const serveApart = (descriptor: ExecutionEnvironmentDescriptor) =>
+     Effect.flatMap((server) => serveB(descriptor).pipe(Effect.provideContext(server))),
+   );
+ 
++it.effect("accepts plain http only on loopback, private network and Tailscale addresses", () =>
++  Effect.gen(function* () {
++    for (const url of [
++      "http://127.0.0.1:3773",
++      "http://192.168.1.20:3773",
++      "http://10.0.0.5:3773",
++      "http://100.80.200.2:3773",
++      "http://pixel.local:3773",
++      "http://nas.lan:3773",
++      "http://[fd00::1]:3773",
++      "http://box.tailnet.ts.net:3773",
++    ]) {
++      expect(yield* PeerLinks.peerOrigin(url)).toBe(new URL(url).origin);
++    }
++    for (const url of [
++      "http://203.0.113.20:3773",
++      "http://example.com:3773",
++      "http://jumpbox:3773",
++    ]) {
++      const refused = yield* PeerLinks.peerOrigin(url).pipe(Effect.flip);
++      expect(refused.reason).toBe("unreachable");
++      expect(refused.message).toContain("plain http");
++    }
++  }),
++);
++
+ it.effect("links with a pairing code, and the peer holds its agents to the limits they carry", () =>
+   Effect.scoped(
+     Effect.gen(function* () {
+@@ -546,7 +572,7 @@ it.effect("tells the agent to link again once the peer revokes the link or it ex
+ );
+ 
+ it.effect(
+-  "refuses to link itself, plain http off this machine and the tailnet, or a peer that cannot hold a linked agent to its limits",
++  "refuses to link itself, plain http on a public address, or a peer that cannot hold a linked agent to its limits",
+   () =>
+     Effect.scoped(
+       Effect.gen(function* () {
+@@ -566,24 +592,24 @@ it.effect(
+           .pipe(Effect.flip);
+         expect(unfenced.reason).toBe("incompatible");
+ 
+-        // Plain http to a LAN address would carry the code and token in clear.
+-        const lan = yield* a.links
++        // Plain http to a public address would carry the code and token in clear.
++        const publicHttp = yield* a.links
+           .link({
+-            url: "http://192.168.1.20:3773",
++            url: "http://203.0.113.20:3773",
+             pairingCode: pairing.credential,
+             access: "auto",
+           })
+           .pipe(Effect.flip);
+-        expect(lan.message).toContain("plain http");
+-        const lanAlternate = yield* a.links
++        expect(publicHttp.message).toContain("plain http");
++        const publicHttpAlternate = yield* a.links
+           .link({
+             url: b.url,
+-            alternateUrls: ["http://192.168.1.20:3773"],
++            alternateUrls: ["http://203.0.113.20:3773"],
+             pairingCode: pairing.credential,
+             access: "auto",
+           })
+           .pipe(Effect.flip);
+-        expect(lanAlternate.message).toContain("plain http");
++        expect(publicHttpAlternate.message).toContain("plain http");
+ 
+         yield* Ref.set(b.descriptor, laptop);
+         const self = yield* a.links
+diff --git a/apps/server/src/peer/PeerLinks.ts b/apps/server/src/peer/PeerLinks.ts
+index 5586fcec..ca6aca59 100644
+--- a/apps/server/src/peer/PeerLinks.ts
++++ b/apps/server/src/peer/PeerLinks.ts
+@@ -39,7 +39,12 @@ import * as HttpClient from "effect/http/HttpClient";
+ import * as HttpClientError from "effect/http/HttpClientError";
+ import * as HttpApi from "effect/http-api/HttpApi";
+ import * as HttpApiClient from "effect/http-api/HttpApiClient";
+-import { isLocalLoopbackHost, isTailnetHost } from "@t3tools/shared/hostClassification";
++import {
++  isLocalLoopbackHost,
++  isPrivateNetworkHost,
++  isTailnetHost,
++  normalizeHostname,
++} from "@t3tools/shared/hostClassification";
+ import * as HostProcess from "@t3tools/shared/HostProcess";
+ 
+ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+@@ -180,9 +185,10 @@ const failStorage = (cause: unknown) =>
+ /**
+  * The base URL a peer is reached at, normalised to its origin. The pairing
+  * code and then the link's token travel to it, so plain http is accepted only
+- * where the network already encrypts: this machine, or a Tailscale address.
++ * on networks that do not route over the internet: this machine, a private
++ * network, or a Tailscale address.
+  */
+-const peerOrigin = (url: string) => {
++export const peerOrigin = (url: string) => {
+   const parsed = URL.parse(url);
+   if (parsed === null || (parsed.protocol !== "https:" && parsed.protocol !== "http:")) {
+     return Effect.fail(
+@@ -193,15 +199,20 @@ const peerOrigin = (url: string) => {
+       }),
+     );
+   }
++  const host = normalizeHostname(parsed.hostname);
++  const privateNetworkHost =
++    (host.includes(".") || host.includes(":")) &&
++    (isPrivateNetworkHost(host) || host.endsWith(".lan"));
+   if (
+     parsed.protocol === "http:" &&
+     !isLocalLoopbackHost(parsed.hostname) &&
+-    !isTailnetHost(parsed.hostname)
++    !isTailnetHost(parsed.hostname) &&
++    !privateNetworkHost
+   ) {
+     return Effect.fail(
+       new PeerLinkError({
+         reason: "unreachable",
+-        message: `${parsed.origin} is plain http, which would send the link's credentials unencrypted. Use its https address, or its Tailscale address.`,
++        message: `${parsed.origin} is plain http, which would send the link's credentials unencrypted. Use its https address, its Tailscale address, or a private network address.`,
+       }),
+     );
+   }
