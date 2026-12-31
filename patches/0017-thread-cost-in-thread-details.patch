@@ -1,0 +1,1300 @@
+diff --git a/apps/server/src/auth/RpcAuthorization.ts b/apps/server/src/auth/RpcAuthorization.ts
+index 1b905c09..858f0bdf 100644
+--- a/apps/server/src/auth/RpcAuthorization.ts
++++ b/apps/server/src/auth/RpcAuthorization.ts
+@@ -144,6 +144,7 @@ export const RPC_REQUIRED_SCOPES = {
+   [WS_METHODS.serverGetResourceTelemetryHistory]: AuthDiagnosticsReadScope,
+   [WS_METHODS.serverRetryResourceTelemetry]: AuthDiagnosticsReadScope,
+   [WS_METHODS.serverGetUsageSummary]: AuthDiagnosticsReadScope,
++  [WS_METHODS.serverGetThreadUsage]: AuthDiagnosticsReadScope,
+   [WS_METHODS.serverRefreshUsageRates]: AuthDiagnosticsReadScope,
+   [WS_METHODS.serverGetWrappedHistory]: AuthDiagnosticsReadScope,
+   [WS_METHODS.serverSignalProcess]: AuthEnvironmentMaintainScope,
+diff --git a/apps/server/src/observability/RpcInstrumentation.ts b/apps/server/src/observability/RpcInstrumentation.ts
+index a45e39aa..178c0ceb 100644
+--- a/apps/server/src/observability/RpcInstrumentation.ts
++++ b/apps/server/src/observability/RpcInstrumentation.ts
+@@ -118,6 +118,7 @@ const RPC_AGGREGATES = {
+   [WS_METHODS.serverListTextGeneratorModels]: "server",
+   [WS_METHODS.serverPrepareTriage]: "server",
+   [WS_METHODS.serverGetUsageSummary]: "server",
++  [WS_METHODS.serverGetThreadUsage]: "server",
+   [WS_METHODS.serverGetWrappedHistory]: "server",
+   [WS_METHODS.serverRefreshUsageRates]: "server",
+   [WS_METHODS.serverSignalProcess]: "server",
+diff --git a/apps/server/src/usage/UsageService.test.ts b/apps/server/src/usage/UsageService.test.ts
+index 597a170e..04f05cd8 100644
+--- a/apps/server/src/usage/UsageService.test.ts
++++ b/apps/server/src/usage/UsageService.test.ts
+@@ -12,7 +12,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+ import * as NodeServices from "@effect/platform-node/NodeServices";
+ import * as HostProcess from "@t3tools/shared/HostProcess";
+ import { mergeUsage } from "@t3tools/shared/usageMerge";
+-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+ import {
+   ProviderDriverKind,
+   ProviderInstanceId,
+@@ -4144,3 +4144,154 @@ describe("UsageService", () => {
+       }),
+   );
+ });
++
++describe("UsageService thread usage", () => {
++  it.effect("prices the thread and its subagent threads by model", () =>
++    Effect.gen(function* () {
++      const { settings, home } = yield* setup;
++      const ratesDocument = {
++        "root-model": {
++          input_cost_per_token: 1e-6,
++          output_cost_per_token: 1e-5,
++          cache_read_input_token_cost: 1e-7,
++          cache_creation_input_token_cost: 1e-6,
++        },
++        "sub-model": {
++          input_cost_per_token: 2e-6,
++          output_cost_per_token: 1e-5,
++          cache_read_input_token_cost: 1e-7,
++          cache_creation_input_token_cost: 2e-6,
++        },
++      };
++      yield* Effect.gen(function* () {
++        const rootCreatedMs = "1970-01-01T01:00:00Z";
++        const rootUpdatedMs = "1970-01-01T01:30:00Z";
++        const subCreatedMs = "1970-01-01T01:10:00Z";
++        const subUpdatedMs = "1970-01-01T01:20:00Z";
++        const beforeCreatedMs = Date.parse("1970-01-01T00:30:00Z");
++        const rootMessageMs = Date.parse("1970-01-01T01:05:00Z");
++        const subMessageMs = Date.parse("1970-01-01T01:20:00Z");
++        const sql = yield* SqlClient.SqlClient;
++        const rootId = ThreadId.make("thread-root");
++        const subId = ThreadId.make("thread-sub");
++        yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
++          thread_id: rootId,
++          project_id: "project-1",
++          title: "Root thread",
++          default_provider: "opencode",
++          runtime_mode: "default",
++          interaction_mode: "default",
++          created_at: rootCreatedMs,
++          updated_at: rootUpdatedMs,
++          payload_json: JSON.stringify({
++            createdAt: rootCreatedMs,
++            lineage: {
++              parentThreadId: null,
++              relationshipToParent: null,
++              rootThreadId: rootId,
++            },
++          }),
++        })}`;
++        yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
++          thread_id: subId,
++          project_id: "project-1",
++          title: "Subagent thread",
++          default_provider: "opencode",
++          runtime_mode: "default",
++          interaction_mode: "default",
++          created_at: subCreatedMs,
++          updated_at: subUpdatedMs,
++          payload_json: JSON.stringify({
++            createdAt: subCreatedMs,
++            lineage: {
++              parentThreadId: rootId,
++              relationshipToParent: "subagent",
++              rootThreadId: rootId,
++            },
++          }),
++        })}`;
++        const providerThread = (id: string, threadId: string, nativeId: string) =>
++          sql`INSERT INTO orchestration_v2_projection_provider_threads ${sql.insert({
++            provider_thread_id: id,
++            thread_id: threadId,
++            provider: "opencode",
++            provider_session_id: "provider-session:shared",
++            status: "idle",
++            updated_at: subUpdatedMs,
++            payload_json: JSON.stringify({
++              nativeThreadRef: { driver: "opencode", nativeId, strength: "strong" },
++            }),
++          })}`;
++        yield* providerThread("provider-thread-root", rootId, "root-session");
++        yield* providerThread("provider-thread-sub", subId, "sub-session");
++        const writeMessage = async (sessionId: string, id: string, body: unknown) => {
++          const directory = NodePath.join(home, "opencode", "storage", "message", sessionId);
++          await NodeFSP.mkdir(directory, { recursive: true });
++          await NodeFSP.writeFile(NodePath.join(directory, `${id}.json`), JSON.stringify(body));
++        };
++        yield* Effect.promise(async () => {
++          await writeMessage("root-session", "msg_before", {
++            id: "msg_before",
++            sessionID: "root-session",
++            role: "assistant",
++            modelID: "root-model",
++            time: { created: beforeCreatedMs },
++            tokens: { input: 100, output: 10, reasoning: 0, cache: { read: 0, write: 0 } },
++          });
++          await writeMessage("root-session", "msg_root", {
++            id: "msg_root",
++            sessionID: "root-session",
++            role: "assistant",
++            modelID: "root-model",
++            time: { created: rootMessageMs },
++            tokens: { input: 1000, output: 100, reasoning: 10, cache: { read: 2000, write: 0 } },
++          });
++          await writeMessage("sub-session", "msg_sub", {
++            id: "msg_sub",
++            sessionID: "sub-session",
++            role: "assistant",
++            modelID: "sub-model",
++            time: { created: subMessageMs },
++            tokens: { input: 500, output: 50, reasoning: 5, cache: { read: 1000, write: 0 } },
++          });
++          await writeMessage("other-session", "msg_other", {
++            id: "msg_other",
++            sessionID: "other-session",
++            role: "assistant",
++            modelID: "root-model",
++            time: { created: rootMessageMs },
++            tokens: { input: 9999, output: 9999, reasoning: 0, cache: { read: 0, write: 0 } },
++          });
++        });
++        const service = yield* UsageService.make;
++        const usage = yield* service.readThreadUsage(rootId);
++        const cachedUsage = yield* service.readThreadUsage(rootId);
++        assert.deepStrictEqual(cachedUsage, usage);
++        assert.strictEqual(usage.subagentCount, 1);
++        // Earlier messages in the same adopted session stay with the thread.
++        assert.closeTo(usage.rootCostUsd, 0.0025, 1e-9);
++        assert.closeTo(usage.subagentsCostUsd, 0.00165, 1e-9);
++        assert.closeTo(usage.totalCostUsd, 0.00415, 1e-9);
++        assert.deepStrictEqual(
++          usage.models.map((model) => [model.model, model.costSource]),
++          [
++            ["root-model", "modelPriced"],
++            ["sub-model", "modelPriced"],
++          ],
++        );
++        assert.closeTo(usage.models[0]!.costUsd, 0.0025, 1e-9);
++        assert.closeTo(usage.models[1]!.costUsd, 0.00165, 1e-9);
++      }).pipe(
++        Effect.scoped,
++        Effect.provide(
++          layerService({
++            prefix: "usage-service-thread-usage",
++            home,
++            settings: withDefaultInstances(settings, "opencode"),
++            ratesDocument,
++          }),
++        ),
++      );
++    }),
++  );
++});
+diff --git a/apps/server/src/usage/UsageService.ts b/apps/server/src/usage/UsageService.ts
+index 1d5ec42e..2c26e4d8 100644
+--- a/apps/server/src/usage/UsageService.ts
++++ b/apps/server/src/usage/UsageService.ts
+@@ -11,6 +11,8 @@ import {
+   type ServerSettings as ServerSettingsValue,
+ } from "@t3tools/contracts/settings";
+ import {
++  type ThreadUsage,
++  UsageDay,
+   type UsageAccessRequest,
+   type UsageProviderKind,
+   type UsageSource,
+@@ -20,6 +22,7 @@ import {
+   UsageSummary,
+   UsageReadError,
+ } from "@t3tools/contracts/usage";
++import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+ import { readOnly } from "@t3tools/shared/nodeSqliteClient";
+ import * as HostProcess from "@t3tools/shared/HostProcess";
+ import * as Cause from "effect/Cause";
+@@ -72,6 +75,11 @@ import {
+   sameRateTable,
+ } from "./usagePricing.ts";
+ import { piLaunchSessionDir } from "@t3tools/provider-pi/server/usage";
++import {
++  ThreadUsageCollector,
++  type ThreadUsageTarget,
++  threadUsageScanStartMs,
++} from "./threadUsage.ts";
+ import {
+   DESKTOP_HOST_SCOPE_ENV,
+   hashCacheDiscriminator,
+@@ -346,6 +354,7 @@ export class UsageService extends Context.Service<
+   UsageService,
+   {
+     readonly readSummary: (input: UsageSummaryInput) => Effect.Effect<UsageSummary, UsageReadError>;
++    readonly readThreadUsage: (threadId: ThreadId) => Effect.Effect<ThreadUsage, UsageReadError>;
+     readonly refreshRates: Effect.Effect<UsagePricing>;
+     readonly readRates: Effect.Effect<RateTable | null>;
+   }
+@@ -391,6 +400,119 @@ export const make = Effect.gen(function* () {
+     ),
+     Effect.withSpan("UsageService.readT3Sessions"),
+   );
++
++  const readThreadUsageRows = (threadId: ThreadId) =>
++    sql<{
++      readonly threadId: string;
++      readonly nativeThreadId: string | null;
++      readonly nativeHeadId: string | null;
++    }>`
++      WITH RECURSIVE family(thread_id) AS (
++        SELECT thread_id FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
++        UNION
++        SELECT child.thread_id
++        FROM orchestration_v2_projection_threads child
++        JOIN family ON json_extract(child.payload_json, '$.lineage.parentThreadId') = family.thread_id
++        WHERE child.deleted_at IS NULL
++          AND json_extract(child.payload_json, '$.lineage.relationshipToParent') = 'subagent'
++          AND COALESCE(json_extract(child.payload_json, '$.lineage.sideChat'), 0) = 0
++      )
++      SELECT t.thread_id AS "threadId",
++             json_extract(pt.payload_json, '$.nativeThreadRef.nativeId') AS "nativeThreadId",
++             json_extract(pt.payload_json, '$.nativeConversationHeadRef.nativeId') AS "nativeHeadId"
++      FROM family
++      JOIN orchestration_v2_projection_threads t ON t.thread_id = family.thread_id
++      LEFT JOIN orchestration_v2_projection_provider_threads pt ON pt.thread_id = t.thread_id
++      WHERE t.deleted_at IS NULL
++      ORDER BY t.thread_id
++    `.pipe(readOnly);
++
++  const readThreadAttemptSessions = (threadId: ThreadId) =>
++    sql<{ readonly threadId: string; readonly nativeThreadId: string | null }>`
++      WITH RECURSIVE family(thread_id) AS (
++        SELECT thread_id FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
++        UNION
++        SELECT child.thread_id
++        FROM orchestration_v2_projection_threads child
++        JOIN family ON json_extract(child.payload_json, '$.lineage.parentThreadId') = family.thread_id
++        WHERE child.deleted_at IS NULL
++          AND json_extract(child.payload_json, '$.lineage.relationshipToParent') = 'subagent'
++          AND COALESCE(json_extract(child.payload_json, '$.lineage.sideChat'), 0) = 0
++      )
++      SELECT DISTINCT a.thread_id AS "threadId",
++             json_extract(a.payload_json, '$.nativeThreadId') AS "nativeThreadId"
++      FROM orchestration_v2_projection_run_attempts a
++      JOIN family ON family.thread_id = a.thread_id
++      WHERE json_extract(a.payload_json, '$.nativeThreadId') IS NOT NULL
++    `.pipe(readOnly);
++
++  const resolveThreadUsageScope = Effect.fn("UsageService.resolveThreadUsageScope")(function* (
++    rootThreadId: ThreadId,
++  ) {
++    const [rows, attempts] = yield* Effect.all(
++      [readThreadUsageRows(rootThreadId), readThreadAttemptSessions(rootThreadId)],
++      { concurrency: 2 },
++    ).pipe(
++      Effect.mapError(
++        (cause) =>
++          new UsageReadError({
++            reason: "scanFailed",
++            detail: "Could not read the thread's sessions.",
++            cause,
++          }),
++      ),
++    );
++    const rootRow = rows.find((row) => row.threadId === rootThreadId);
++    if (rootRow === undefined) {
++      return yield* new UsageReadError({
++        reason: "scanFailed",
++        detail: `Thread '${rootThreadId}' was not found.`,
++      });
++    }
++    const sessionsByThread = new Map<string, Set<string>>();
++    const addSession = (threadId: string, sessionId: string | null) => {
++      if (sessionId === null || sessionId.length === 0) return;
++      let sessions = sessionsByThread.get(threadId);
++      if (sessions === undefined) {
++        sessions = new Set();
++        sessionsByThread.set(threadId, sessions);
++      }
++      sessions.add(sessionId);
++    };
++    const order: string[] = [];
++    for (const row of rows) {
++      if (!order.includes(row.threadId)) order.push(row.threadId);
++      addSession(row.threadId, row.nativeThreadId);
++      addSession(row.threadId, row.nativeHeadId);
++    }
++    for (const attempt of attempts) addSession(attempt.threadId, attempt.nativeThreadId);
++    // Keep the queried thread first, followed by its descendant subagent threads.
++    order.sort((left, right) => {
++      if (left === rootThreadId) return -1;
++      if (right === rootThreadId) return 1;
++      return 0;
++    });
++    const targets: ThreadUsageTarget[] = [];
++    const ownerBySessionId = new Map<string, ThreadUsageTarget>();
++    for (const threadId of order) {
++      const sessions = [...(sessionsByThread.get(threadId) ?? [])];
++      const subagent = threadId !== rootThreadId;
++      // A native subagent that runs inside its parent's session has no sessions of its own;
++      // its spend stays in the parent's total and it cannot be split out here.
++      if (subagent && sessions.length === 0) continue;
++      const target: ThreadUsageTarget = {
++        threadId: threadId as ThreadId,
++        subagent,
++        sessionIds: sessions,
++      };
++      targets.push(target);
++      for (const sessionId of target.sessionIds) {
++        if (!ownerBySessionId.has(sessionId)) ownerBySessionId.set(sessionId, target);
++      }
++    }
++    return { targets, ownerBySessionId };
++  });
++
+   const hostScope = hostEnvironment[DESKTOP_HOST_SCOPE_ENV]?.trim();
+   // A mount or a directory's on-disk name does not change under a running server.
+   // A miss is not cached: the directory may not exist yet.
+@@ -1970,6 +2092,7 @@ export const make = Effect.gen(function* () {
+     return { scanned, effectiveScannedAtMs: oldestReusedScanAtMs };
+   });
+ 
++  const threadUsageEarliestByThread = new Map<ThreadId, number>();
+   const summaryCache = new Map<
+     string,
+     { readonly summary: UsageSummary; readonly scannedAtMs: number }
+@@ -2007,6 +2130,7 @@ export const make = Effect.gen(function* () {
+     input: UsageSummaryInput,
+     settings: ServerSettingsValue,
+     provisional: boolean,
++    threadCollector?: ThreadUsageCollector,
+   ) {
+     if (input.sinceDay > input.untilDay) {
+       return yield* new UsageReadError({
+@@ -2052,7 +2176,12 @@ export const make = Effect.gen(function* () {
+     // On a restarted server before the large scan cache is parsed, answer a provisional daily
+     // read straight from the persisted summary snapshot (validated against scan/rates cache stat)
+     // and warm the raw caches in the background for the follow-up exact scan.
+-    if (provisional && input.resolution !== "hour" && !scanCacheLoaded) {
++    if (
++      provisional &&
++      threadCollector === undefined &&
++      input.resolution !== "hour" &&
++      !scanCacheLoaded
++    ) {
+       yield* ensurePersistedSummariesLoaded;
+       const saved = persistedSummaries.get(persistedSummaryKey(input, settings))?.summary;
+       if (saved !== undefined && persistedFingerprint !== undefined) {
+@@ -2087,6 +2216,7 @@ export const make = Effect.gen(function* () {
+                 revision: saved.revision ?? computeUsageSummaryRevision(input, saved.buckets),
+               },
+               fromMemory: true,
++              threadUsage: undefined,
+             };
+           }
+         }
+@@ -2095,7 +2225,7 @@ export const make = Effect.gen(function* () {
+ 
+     yield* ensureScanCacheLoaded;
+     const maxStaleMs = provisional ? undefined : input.maxStaleMs;
+-    if (maxStaleMs !== undefined && maxStaleMs > 0) {
++    if (threadCollector === undefined && maxStaleMs !== undefined && maxStaleMs > 0) {
+       yield* loadSavedRates;
+       const cachedSummary = summaryCache.get(
+         summaryCacheKey(input, settings, ratesVersion, fileCacheVersion),
+@@ -2104,6 +2234,7 @@ export const make = Effect.gen(function* () {
+         return {
+           summary: { ...cachedSummary.summary, scanDurationMs: 0 },
+           fromMemory: false,
++          threadUsage: undefined,
+         };
+       }
+     }
+@@ -2538,7 +2669,18 @@ export const make = Effect.gen(function* () {
+ 
+       for (const file of filesByDir[index] ?? []) {
+         const cached = activeCachedFiles.get(file);
++        if (threadCollector !== undefined && cached !== undefined) {
++          const meta = getFileMeta(cached);
++          if (
++            meta.sessionIds.length > 0 &&
++            !threadCollector.matchesFile(file.path, meta.sessionIds)
++          ) {
++            skippedFiles += 1;
++            continue;
++          }
++        }
+         const canUseRollup =
++          threadCollector === undefined &&
+           isDaily &&
+           cached !== undefined &&
+           isIsolatedCachedFile(cached) &&
+@@ -2600,7 +2742,12 @@ export const make = Effect.gen(function* () {
+           // A shared request at the same position in the previous fork has
+           // already been merged. A partial or different copy has its own object.
+           if (rawRecord === previousClaude[i] && rawRecord.dedupeKey !== null) {
+-            aggregator.addCopy(rawRecord.dedupeKey, file.cached?.sessionId ?? rawRecord.sessionId);
++            const sessionId = file.cached?.sessionId ?? rawRecord.sessionId;
++            if (threadCollector === undefined) {
++              aggregator.addCopy(rawRecord.dedupeKey, sessionId);
++            } else if (inWindow(rawRecord.timestampMs)) {
++              threadCollector.add(rawRecord, sessionId, file.path);
++            }
+             continue;
+           }
+           const record = correctedRecord(rawRecord);
+@@ -2622,7 +2769,13 @@ export const make = Effect.gen(function* () {
+             usageRecord = { ...record, dedupeKey: key + ":" + occurrence };
+           }
+           const sessionId = file.cached?.sessionId ?? record.sessionId;
+-          if (aggregator.add(usageRecord, dir, sessionId)) {
++          if (threadCollector !== undefined) {
++            if (inWindow(usageRecord.timestampMs)) {
++              threadCollector.add(usageRecord, sessionId, file.path);
++              counted = true;
++              if (sessionId.length > 0) sessionIds.add(sessionId);
++            }
++          } else if (aggregator.add(usageRecord, dir, sessionId)) {
+             counted = true;
+             if (sessionId.length > 0) sessionIds.add(sessionId);
+           }
+@@ -2740,7 +2893,13 @@ export const make = Effect.gen(function* () {
+         (source) =>
+           source.refreshing === true || source.status === "partial" || source.status === "failed",
+       );
+-    if (isSettledSummary) {
++    const threadUsage = threadCollector?.finish({
++      rates: scanRates,
++      priceOverrides,
++      modelAliases,
++      rateModel: rateModelResolver,
++    });
++    if (isSettledSummary && threadCollector === undefined) {
+       rememberSummary(
+         summaryCacheKey(input, settings, scanRatesVersion, scanFileCacheVersion),
+         summary,
+@@ -2757,7 +2916,7 @@ export const make = Effect.gen(function* () {
+     }
+ 
+     yield* Effect.annotateCurrentSpan({ "usage.rollups_built": rollupsBuilt });
+-    return { summary, fromMemory };
++    return { summary, fromMemory, threadUsage };
+   });
+ 
+   const readWindow = Effect.fn("UsageService.readWindow")(function* (
+@@ -2835,7 +2994,74 @@ export const make = Effect.gen(function* () {
+     return summary;
+   });
+ 
+-  return { readSummary, refreshRates, readRates, awaitPersisted } as const;
++  const readThreadUsage = Effect.fn("UsageService.readThreadUsage")(function* (threadId: ThreadId) {
++    const scope = yield* resolveThreadUsageScope(threadId);
++    const subagentCount = scope.targets.filter((target) => target.subagent).length;
++    if (scope.ownerBySessionId.size === 0) {
++      return {
++        totalCostUsd: 0,
++        rootCostUsd: 0,
++        subagentsCostUsd: 0,
++        subagentCount,
++        models: [],
++      } satisfies ThreadUsage;
++    }
++    const settings = yield* readSettings;
++    const nowMs = yield* Clock.currentTimeMillis;
++    const dayMs = 24 * 60 * 60 * 1000;
++    const retentionCutoffMs =
++      settings.usageHistoryRetentionDays === "unlimited"
++        ? 0
++        : Math.max(0, nowMs - settings.usageHistoryRetentionDays * dayMs);
++    yield* ensureScanCacheLoaded;
++    let earliestRecordMs: number | null = null;
++    const remember = (timestampMs: number) => {
++      if (earliestRecordMs === null || timestampMs < earliestRecordMs) {
++        earliestRecordMs = timestampMs;
++      }
++    };
++    for (const target of scope.targets) {
++      const remembered = threadUsageEarliestByThread.get(target.threadId);
++      if (remembered !== undefined) remember(remembered);
++    }
++    for (const [filePath, entry] of fileCache) {
++      const meta = getFileMeta(entry);
++      if (
++        !scope.ownerBySessionId.has(filePath) &&
++        !meta.sessionIds.some((sessionId) => scope.ownerBySessionId.has(sessionId))
++      ) {
++        continue;
++      }
++      if (Number.isFinite(meta.minTimestampMs)) remember(meta.minTimestampMs);
++    }
++    const sinceMs = threadUsageScanStartMs({ earliestRecordMs, retentionCutoffMs });
++    const utcDay = (ms: number) => DateTime.formatIsoDateUtc(DateTime.makeUnsafe(Math.max(0, ms)));
++    const input: UsageSummaryInput = {
++      sinceDay: UsageDay.make(utcDay(sinceMs)),
++      untilDay: UsageDay.make(utcDay(nowMs + dayMs)),
++      timeZone: "UTC",
++      resolution: "day",
++    };
++    let collector = new ThreadUsageCollector(scope);
++    let result = yield* scanSummary(input, settings, false, collector);
++    if (result.summary.sources.some((source) => source.refreshing === true)) {
++      collector = new ThreadUsageCollector(scope);
++      result = yield* scanSummary({ ...input, awaitRefresh: true }, settings, false, collector);
++    }
++    for (const [threadId, timestampMs] of collector.earliestByThread()) {
++      threadUsageEarliestByThread.set(threadId, timestampMs);
++    }
++    if (result.threadUsage === undefined) {
++      return yield* new UsageReadError({
++        reason: "scanFailed",
++        detail: "The thread usage scan returned no result.",
++      });
++    }
++    yield* schedulePersist;
++    return result.threadUsage;
++  });
++
++  return { readSummary, readThreadUsage, refreshRates, readRates, awaitPersisted } as const;
+ });
+ 
+ const encodeRevisionPayload = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+diff --git a/apps/server/src/usage/threadUsage.test.ts b/apps/server/src/usage/threadUsage.test.ts
+new file mode 100644
+index 00000000..a7ce2cbd
+--- /dev/null
++++ b/apps/server/src/usage/threadUsage.test.ts
+@@ -0,0 +1,124 @@
++import type { ThreadId } from "@t3tools/contracts/baseSchemas";
++import type { UsageRecord } from "@t3tools/provider-core/server/usage";
++import { describe, expect, it } from "vite-plus/test";
++
++import {
++  ThreadUsageCollector,
++  type ThreadUsageScope,
++  threadUsageScanStartMs,
++} from "./threadUsage.ts";
++import type { ModelRate, RateTable } from "./usagePricing.ts";
++
++const target = (threadId: string, subagent: boolean, sessionIds: readonly string[]) => ({
++  threadId: threadId as ThreadId,
++  subagent,
++  sessionIds,
++});
++
++const rates = new Map<string, ModelRate>([
++  [
++    "test-model",
++    {
++      inputCostPerToken: 1e-6,
++      outputCostPerToken: 1e-5,
++      cacheReadCostPerToken: 1e-7,
++      cacheCreationCostPerToken: 1e-6,
++      cacheCreation1hCostPerToken: 1e-6,
++      fast: null,
++      ultrafast: null,
++      contextTiers: [],
++    },
++  ],
++]) satisfies RateTable;
++
++const record = (input: {
++  readonly provider?: UsageRecord["provider"];
++  readonly sessionId: string;
++  readonly inputTokens?: number;
++  readonly outputTokens?: number;
++  readonly dedupeKey: string | null;
++}): UsageRecord => ({
++  provider: input.provider ?? "codex",
++  timestampMs: 1,
++  model: "test-model",
++  sessionId: input.sessionId,
++  totals: {
++    uncachedInputTokens: input.inputTokens ?? 100,
++    cachedInputTokens: 0,
++    cacheCreationTokens: 0,
++    outputTokens: input.outputTokens ?? 10,
++    reasoningTokens: 0,
++  },
++  reportedCostUsd: null,
++  speed: "standard",
++  dedupeKey: input.dedupeKey,
++});
++
++describe("ThreadUsageCollector", () => {
++  it("counts unkeyed records and matches Pi transcripts by their file path", () => {
++    const root = target("root", false, ["root-session"]);
++    const sub = target("sub", true, ["/sessions/pi-session.jsonl"]);
++    const scope: ThreadUsageScope = {
++      targets: [root, sub],
++      ownerBySessionId: new Map([
++        ["root-session", root],
++        ["/sessions/pi-session.jsonl", sub],
++      ]),
++    };
++    const collector = new ThreadUsageCollector(scope);
++    collector.add(record({ sessionId: "root-session", dedupeKey: null }));
++    collector.add(
++      record({ sessionId: "pi-header-id", dedupeKey: null }),
++      "pi-header-id",
++      "/sessions/pi-session.jsonl",
++    );
++
++    const usage = collector.finish({ rates });
++
++    expect(usage.subagentCount).toBe(1);
++    expect(usage.rootCostUsd).toBeCloseTo(0.0002, 12);
++    expect(usage.subagentsCostUsd).toBeCloseTo(0.0002, 12);
++    expect(usage.totalCostUsd).toBeCloseTo(0.0004, 12);
++    expect(usage.models).toHaveLength(1);
++    expect(usage.models[0]?.model).toBe("test-model");
++  });
++
++  it("merges duplicate Grok copies the same way as the Usage page", () => {
++    const root = target("root", false, ["grok-session"]);
++    const scope: ThreadUsageScope = {
++      targets: [root],
++      ownerBySessionId: new Map([["grok-session", root]]),
++    };
++    const collector = new ThreadUsageCollector(scope);
++    collector.add(
++      record({ provider: "grok", sessionId: "grok-session", outputTokens: 1000, dedupeKey: "g" }),
++    );
++    collector.add(
++      record({ provider: "grok", sessionId: "grok-session", outputTokens: 10, dedupeKey: "g" }),
++    );
++
++    const usage = collector.finish({ rates });
++
++    expect(usage.rootCostUsd).toBeCloseTo(0.0002, 12);
++  });
++});
++
++describe("threadUsageScanStartMs", () => {
++  const day = 24 * 60 * 60 * 1000;
++
++  it("bounds the scan by the earliest known record", () => {
++    expect(
++      threadUsageScanStartMs({
++        earliestRecordMs: 10 * day,
++        retentionCutoffMs: 0,
++      }),
++    ).toBe(9 * day);
++  });
++
++  it("scans from retention start when no record was seen yet", () => {
++    expect(threadUsageScanStartMs({ earliestRecordMs: null, retentionCutoffMs: 0 })).toBe(0);
++    expect(threadUsageScanStartMs({ earliestRecordMs: null, retentionCutoffMs: 5 * day })).toBe(
++      5 * day,
++    );
++  });
++});
+diff --git a/apps/server/src/usage/threadUsage.ts b/apps/server/src/usage/threadUsage.ts
+new file mode 100644
+index 00000000..f19b0d64
+--- /dev/null
++++ b/apps/server/src/usage/threadUsage.ts
+@@ -0,0 +1,203 @@
++import type { ThreadId } from "@t3tools/contracts/baseSchemas";
++import type {
++  ThreadUsage,
++  ThreadUsageModel,
++  UsageCostSource,
++  UsageProviderKind,
++} from "@t3tools/contracts/usage";
++import type { UsageRecord } from "@t3tools/provider-core/server/usage";
++
++import { mergeUsageCopies, smallestGrokCopy } from "./usageAggregation.ts";
++import { lookupRate, priceUsageWithCacheSavings, type RateTable } from "./usagePricing.ts";
++
++export interface ThreadUsageTarget {
++  readonly threadId: ThreadId;
++  readonly subagent: boolean;
++  readonly sessionIds: ReadonlyArray<string>;
++}
++
++export interface ThreadUsageScope {
++  readonly targets: ReadonlyArray<ThreadUsageTarget>;
++  /** One owner per native session id, so a shared session is never counted twice. */
++  readonly ownerBySessionId: ReadonlyMap<string, ThreadUsageTarget>;
++}
++
++const DAY_MS = 24 * 60 * 60 * 1000;
++
++/**
++ * Picks the start of the transcript window for one thread's cost. A known earliest record (from
++ * cached file metadata or a previous scan) bounds it; otherwise the retention start is scanned
++ * once so adopted/imported session history older than any fixed lookback is not lost.
++ */
++export function threadUsageScanStartMs(input: {
++  readonly earliestRecordMs: number | null;
++  readonly retentionCutoffMs: number;
++}): number {
++  const retentionStart = Math.max(0, input.retentionCutoffMs);
++  if (input.earliestRecordMs !== null) {
++    return Math.max(retentionStart, input.earliestRecordMs - DAY_MS);
++  }
++  return retentionStart;
++}
++
++export interface ThreadUsagePricingContext {
++  readonly rates: RateTable;
++  readonly priceOverrides?: RateTable;
++  readonly modelAliases?: ReadonlyMap<string, string>;
++  readonly rateModel?: (provider: UsageProviderKind, model: string) => string | undefined;
++}
++
++interface MutableModelCost {
++  readonly provider: UsageProviderKind;
++  readonly model: string;
++  costUsd: number;
++  records: number;
++  unpricedRecords: number;
++  providerReportedRecords: number;
++}
++
++const costSourceOf = (entry: {
++  readonly records: number;
++  readonly unpricedRecords: number;
++  readonly providerReportedRecords: number;
++}): UsageCostSource =>
++  entry.unpricedRecords === entry.records
++    ? "unpriced"
++    : entry.providerReportedRecords === entry.records
++      ? "providerReported"
++      : "modelPriced";
++
++const modelKey = (provider: UsageProviderKind, model: string) => `${provider}\u0000${model}`;
++
++/** Collects the raw records of one thread family during a usage scan, then prices them. */
++export class ThreadUsageCollector {
++  readonly #scope: ThreadUsageScope;
++  readonly #seen = new Map<string, { readonly threadId: ThreadId; readonly record: UsageRecord }>();
++  readonly #recordsByThread = new Map<ThreadId, UsageRecord[]>();
++  readonly #unkeyedByThread = new Map<ThreadId, UsageRecord[]>();
++  readonly #earliestByThread = new Map<ThreadId, number>();
++
++  constructor(scope: ThreadUsageScope) {
++    this.#scope = scope;
++    for (const target of scope.targets) {
++      this.#recordsByThread.set(target.threadId, []);
++      this.#unkeyedByThread.set(target.threadId, []);
++    }
++  }
++
++  earliestByThread(): ReadonlyMap<ThreadId, number> {
++    return this.#earliestByThread;
++  }
++
++  /** Whether a cached transcript file can hold records for this thread family. */
++  matchesFile(filePath: string, sessionIds: readonly string[]): boolean {
++    return (
++      this.#scope.ownerBySessionId.has(filePath) ||
++      sessionIds.some((sessionId) => this.#scope.ownerBySessionId.has(sessionId))
++    );
++  }
++
++  /** Adds a record when its session or transcript path belongs to this thread family. */
++  add(record: UsageRecord, sessionId = record.sessionId, sourcePath?: string): void {
++    const owner =
++      this.#scope.ownerBySessionId.get(sessionId) ??
++      (sourcePath === undefined ? undefined : this.#scope.ownerBySessionId.get(sourcePath));
++    if (owner === undefined) return;
++    const earliest = this.#earliestByThread.get(owner.threadId);
++    if (earliest === undefined || record.timestampMs < earliest) {
++      this.#earliestByThread.set(owner.threadId, record.timestampMs);
++    }
++    if (record.dedupeKey !== null) {
++      const held = this.#seen.get(record.dedupeKey);
++      if (held !== undefined) {
++        if (held.threadId !== owner.threadId) return;
++        const merged =
++          record.provider === "grok"
++            ? smallestGrokCopy(held.record, record)
++            : mergeUsageCopies(held.record, record);
++        if (merged !== held.record) {
++          const records = this.#recordsByThread.get(held.threadId);
++          const index = records?.indexOf(held.record) ?? -1;
++          if (index !== -1 && records !== undefined) records[index] = merged;
++          this.#seen.set(record.dedupeKey, { threadId: held.threadId, record: merged });
++        }
++        return;
++      }
++      this.#seen.set(record.dedupeKey, { threadId: owner.threadId, record });
++      this.#recordsByThread.get(owner.threadId)?.push(record);
++      return;
++    }
++    this.#unkeyedByThread.get(owner.threadId)?.push(record);
++  }
++
++  finish(context: ThreadUsagePricingContext): ThreadUsage {
++    const mapModel = (record: UsageRecord): UsageRecord => {
++      const model = context.modelAliases?.get(record.model);
++      if (model === undefined) return record;
++      const { rateModel: _rateModel, ...rest } = record;
++      const rateModel =
++        lookupRate(context.rates, model) === null
++          ? context.rateModel?.(record.provider, model)
++          : undefined;
++      return rateModel === undefined ? { ...rest, model } : { ...rest, model, rateModel };
++    };
++
++    const models = new Map<string, MutableModelCost>();
++    let rootCostUsd = 0;
++    let subagentsCostUsd = 0;
++    let subagentCount = 0;
++
++    for (const target of this.#scope.targets) {
++      const records = [
++        ...(this.#recordsByThread.get(target.threadId) ?? []),
++        ...(this.#unkeyedByThread.get(target.threadId) ?? []),
++      ];
++      let threadCostUsd = 0;
++      for (const raw of records) {
++        const record = mapModel(raw);
++        const key = modelKey(record.provider, record.model);
++        let totalModel = models.get(key);
++        if (totalModel === undefined) {
++          totalModel = {
++            provider: record.provider,
++            model: record.model,
++            costUsd: 0,
++            records: 0,
++            unpricedRecords: 0,
++            providerReportedRecords: 0,
++          };
++          models.set(key, totalModel);
++        }
++        const priced = priceUsageWithCacheSavings(context.rates, record, context.priceOverrides);
++        totalModel.costUsd += priced.costUsd;
++        totalModel.records += 1;
++        if (priced.costSource === "unpriced") totalModel.unpricedRecords += 1;
++        if (priced.costSource === "providerReported") totalModel.providerReportedRecords += 1;
++        threadCostUsd += priced.costUsd;
++      }
++      if (target.subagent) {
++        subagentCount += 1;
++        subagentsCostUsd += threadCostUsd;
++      } else {
++        rootCostUsd += threadCostUsd;
++      }
++    }
++
++    const modelRows: ThreadUsageModel[] = [...models.values()]
++      .map((entry) => ({
++        provider: entry.provider,
++        model: entry.model,
++        costUsd: entry.costUsd,
++        costSource: costSourceOf(entry),
++      }))
++      .sort((a, b) => b.costUsd - a.costUsd || a.model.localeCompare(b.model));
++
++    return {
++      totalCostUsd: rootCostUsd + subagentsCostUsd,
++      rootCostUsd,
++      subagentsCostUsd,
++      subagentCount,
++      models: modelRows,
++    };
++  }
++}
+diff --git a/apps/server/src/usage/usageAggregation.ts b/apps/server/src/usage/usageAggregation.ts
+index d200c1a2..6f956551 100644
+--- a/apps/server/src/usage/usageAggregation.ts
++++ b/apps/server/src/usage/usageAggregation.ts
+@@ -442,7 +442,7 @@ export function mergeUsageCopies(held: UsageRecord, copy: UsageRecord): UsageRec
+  * Grok reports each turn once, complete, so real copies are equal. A larger one is a deleted
+  * transcript's pre-v17 maximum over turns that shared a prompt id, whichever source it came from.
+  */
+-function smallestGrokCopy(held: UsageRecord, copy: UsageRecord): UsageRecord {
++export function smallestGrokCopy(held: UsageRecord, copy: UsageRecord): UsageRecord {
+   const a = held.totals;
+   const b = copy.totals;
+   const reportedCostUsd =
+diff --git a/apps/server/src/ws.ts b/apps/server/src/ws.ts
+index 0996a9e9..af30b641 100644
+--- a/apps/server/src/ws.ts
++++ b/apps/server/src/ws.ts
+@@ -4453,6 +4453,7 @@ const layerWsRpc = (
+           [WS_METHODS.serverGetProcessResourceHistory]: (input) =>
+             processResourceMonitor.readHistory(input),
+           [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
++          [WS_METHODS.serverGetThreadUsage]: (input) => usage.readThreadUsage(input.threadId),
+           [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
+           [WS_METHODS.serverGetWrappedHistory]: () => wrapped.read(),
+           [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
+diff --git a/apps/web/src/components/chat/ThreadDetailsCost.tsx b/apps/web/src/components/chat/ThreadDetailsCost.tsx
+new file mode 100644
+index 00000000..6332329b
+--- /dev/null
++++ b/apps/web/src/components/chat/ThreadDetailsCost.tsx
+@@ -0,0 +1,200 @@
++import { AuthDiagnosticsReadScope } from "@t3tools/contracts/auth";
++import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { formatUsd } from "@t3tools/shared/usageFormat";
++import { useGT } from "gt-react";
++import { ChevronDownIcon } from "lucide-react";
++import { useEffect, useRef, useState } from "react";
++
++import { useFormattingLocale } from "../../i18n/I18nProvider";
++import { cn } from "../../lib/utils";
++import { useEnvironmentQuery } from "../../state/query";
++import { serverEnvironment } from "../../state/server";
++import { useEnvironmentScope } from "../../state/session";
++import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
++import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
++import { ThreadDetailsSection } from "./ThreadDetailsSection";
++
++const REFRESH_COALESCE_MS = 10_000;
++
++function formatCost(value: number, locale: string | undefined): string {
++  // Sub-cent amounts still show as one cent so the cost column keeps a steady width.
++  return formatUsd(value > 0 && value < 0.01 ? 0.01 : value, locale);
++}
++
++/**
++ * The thread's estimated API cost, including its subagent threads. Collapsed it is one row;
++ * expanded it lists spend per model.
++ */
++export function ThreadDetailsCost({
++  environmentId,
++  threadId,
++  refreshKey,
++}: {
++  readonly environmentId: EnvironmentId;
++  readonly threadId: ThreadId;
++  /** Changes when a provider reports context usage; refreshes are coalesced to once per interval. */
++  readonly refreshKey?: string | null;
++}) {
++  const gt = useGT();
++  const locale = useFormattingLocale();
++  const canRead = useEnvironmentScope(environmentId, AuthDiagnosticsReadScope);
++  const [open, setOpen] = useState(false);
++  const { data, refresh } = useEnvironmentQuery(
++    canRead ? serverEnvironment.threadUsage({ environmentId, input: { threadId } }) : null,
++  );
++  const lastRefreshKey = useRef(refreshKey);
++  const lastRefreshAt = useRef<number | null>(null);
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- coalesces cost refreshes into the server query registry while the panel stays mounted
++  useEffect(() => {
++    if (!canRead) return;
++    if (lastRefreshAt.current === null) {
++      lastRefreshAt.current = performance.now();
++      return;
++    }
++    if (refreshKey === lastRefreshKey.current) return;
++    lastRefreshKey.current = refreshKey;
++    const timer = setTimeout(
++      () => {
++        lastRefreshAt.current = performance.now();
++        refresh();
++      },
++      Math.max(0, REFRESH_COALESCE_MS - (performance.now() - (lastRefreshAt.current ?? 0))),
++    );
++    return () => clearTimeout(timer);
++  }, [canRead, refreshKey, refresh]);
++
++  if (data === null) return null;
++  const subagentCount = data.subagentCount;
++  const subagentLabel =
++    subagentCount === 1 ? gt`1 subagent` : gt`${{ count: subagentCount }} subagents`;
++  const rootShare = data.totalCostUsd > 0 ? data.rootCostUsd / data.totalCostUsd : 0;
++  const subagentsShare = data.totalCostUsd > 0 ? data.subagentsCostUsd / data.totalCostUsd : 0;
++
++  return (
++    <ThreadDetailsSection
++      headingId="thread-details-cost-heading"
++      title={gt`Cost`}
++      showHeading={false}
++      data-thread-details-compact-rows
++    >
++      <div className="grid grid-cols-[auto_minmax(3rem,1fr)_auto] gap-x-3 text-xs">
++        <Collapsible
++          open={open}
++          onOpenChange={setOpen}
++          className="col-span-3 grid grid-cols-subgrid items-center"
++        >
++          <CollapsibleTrigger
++            className={cn(
++              "group/cost col-span-3 grid min-h-6 cursor-pointer grid-cols-subgrid items-center rounded-lg px-2.5 py-0.5 text-left text-xs outline-none hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:hover:bg-white/[0.08]",
++              open && "bg-black/[0.035] dark:bg-white/[0.08]",
++            )}
++            aria-label={
++              subagentCount > 0
++                ? gt`Cost: ${{ total: formatCost(data.totalCostUsd, locale) }}, including ${{ subagents: subagentLabel }}`
++                : gt`Cost: ${{ total: formatCost(data.totalCostUsd, locale) }}`
++            }
++          >
++            <span className="max-w-28 truncate text-muted-foreground group-hover/cost:text-foreground">
++              {gt`Cost`}
++            </span>
++            <span className="col-span-2 flex items-center justify-end gap-1 font-medium whitespace-nowrap text-foreground/80 tabular-nums">
++              {formatCost(data.totalCostUsd, locale)}
++              <ChevronDownIcon
++                aria-hidden
++                className={cn(
++                  "size-3.5 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none",
++                  open && "rotate-180",
++                )}
++              />
++            </span>
++          </CollapsibleTrigger>
++          <CollapsiblePanel className="col-span-3">
++            <div className="my-1 rounded-xl border border-border/60 bg-black/[0.02] px-2.5 py-2 text-xs dark:bg-white/[0.03]">
++              <div className="mb-1.5 flex items-baseline justify-between gap-2">
++                <span className="text-muted-foreground">{gt`By model`}</span>
++                <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
++                  {data.models.length === 1
++                    ? gt`1 model`
++                    : gt`${{ count: data.models.length }} models`}
++                </span>
++              </div>
++              {subagentCount > 0 && data.totalCostUsd > 0 ? (
++                <>
++                  <div className="mb-1.5 flex h-1 gap-px overflow-hidden rounded-full bg-muted-foreground/20">
++                    <span
++                      className="h-full bg-foreground/55"
++                      style={{ width: `${Math.max(rootShare * 100, 0)}%` }}
++                    />
++                    <span
++                      className="h-full bg-primary"
++                      style={{ width: `${Math.max(subagentsShare * 100, 0)}%` }}
++                    />
++                  </div>
++                  <div className="mb-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-2xs text-muted-foreground tabular-nums">
++                    <span className="inline-flex items-center gap-1">
++                      <span className="inline-block size-1.5 rounded-xs bg-foreground/55" />
++                      {gt`This thread ${{ cost: formatCost(data.rootCostUsd, locale) }}`}
++                    </span>
++                    <span className="inline-flex items-center gap-1">
++                      <span className="inline-block size-1.5 rounded-xs bg-primary" />
++                      {gt`Subagents ${{ cost: formatCost(data.subagentsCostUsd, locale) }}`}
++                    </span>
++                  </div>
++                </>
++              ) : null}
++              <div className="flex flex-col">
++                {data.models.map((model) => {
++                  const share = data.totalCostUsd > 0 ? model.costUsd / data.totalCostUsd : 0;
++                  const unpriced = model.costSource === "unpriced";
++                  return (
++                    <div
++                      key={`${model.provider}\u0000${model.model}`}
++                      className="grid grid-cols-[minmax(0,1fr)_2.75rem_3.5rem] items-center gap-x-2 py-0.5 text-2xs"
++                    >
++                      <Tooltip>
++                        <TooltipTrigger
++                          render={
++                            <span
++                              className={cn(
++                                "truncate",
++                                model.costUsd === 0 && unpriced
++                                  ? "text-muted-foreground"
++                                  : "text-foreground",
++                              )}
++                            />
++                          }
++                        >
++                          {model.model}
++                          {unpriced ? (
++                            <span className="ml-1 text-2xs text-muted-foreground">
++                              {gt`unpriced`}
++                            </span>
++                          ) : null}
++                        </TooltipTrigger>
++                        <TooltipPopup>{model.model}</TooltipPopup>
++                      </Tooltip>
++                      <span className="h-1 overflow-hidden rounded-full bg-muted-foreground/25">
++                        <span
++                          className={cn(
++                            "block h-full rounded-full",
++                            model.costUsd === 0 && unpriced
++                              ? "bg-foreground/20"
++                              : "bg-foreground/80",
++                          )}
++                          style={{ width: `${Math.min(100, Math.max(0, share * 100))}%` }}
++                        />
++                      </span>
++                      <span className="text-right font-medium whitespace-nowrap text-foreground tabular-nums">
++                        {formatCost(model.costUsd, locale)}
++                      </span>
++                    </div>
++                  );
++                })}
++              </div>
++            </div>
++          </CollapsiblePanel>
++        </Collapsible>
++      </div>
++    </ThreadDetailsSection>
++  );
++}
+diff --git a/apps/web/src/components/chat/ThreadDetailsPanel.tsx b/apps/web/src/components/chat/ThreadDetailsPanel.tsx
+index 9905562a..c434aa5d 100644
+--- a/apps/web/src/components/chat/ThreadDetailsPanel.tsx
++++ b/apps/web/src/components/chat/ThreadDetailsPanel.tsx
+@@ -21,6 +21,7 @@ import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
+ import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
+ import { ThreadRepositorySections } from "./ThreadRepositorySections";
+ import { ThreadServersPanel } from "./ThreadServersPanel";
++import { ThreadDetailsCost } from "./ThreadDetailsCost";
+ import {
+   ThreadDetailsContext,
+   ThreadDetailsUsage,
+@@ -354,6 +355,14 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
+             visible.context && props.usage.contextWindow ? (
+               <ThreadDetailsContext usage={props.usage.contextWindow} />
+             ) : null,
++          cost: visible.cost ? (
++            <ThreadDetailsCost
++              key={props.threadId}
++              environmentId={props.environmentId}
++              threadId={props.threadId}
++              refreshKey={props.usage.contextWindow?.updatedAt ?? null}
++            />
++          ) : null,
+           machineLoad: visible.machineLoad ? (
+             <ThreadDetailsMachineLoad environmentId={props.environmentId} />
+           ) : null,
+diff --git a/apps/web/src/components/chat/threadDetailsItems.test.ts b/apps/web/src/components/chat/threadDetailsItems.test.ts
+index e22a2f0f..480495c4 100644
+--- a/apps/web/src/components/chat/threadDetailsItems.test.ts
++++ b/apps/web/src/components/chat/threadDetailsItems.test.ts
+@@ -31,6 +31,7 @@ describe("thread details items", () => {
+     });
+     expect(visibility.usage).toBe(row.usage);
+     expect(visibility.context).toBe(row.context);
++    expect(visibility.cost).toBe(false);
+     expect(visibility.servers).toBe(true);
+     expect(visibility.gitActions).toBe(false);
+     expect(visibility.branch).toBe(true);
+@@ -63,6 +64,7 @@ describe("thread details items", () => {
+       "tasks",
+       "usage",
+       "context",
++      "cost",
+       "machineLoad",
+       "environment",
+       "workspace",
+diff --git a/apps/web/src/components/chat/threadDetailsItems.ts b/apps/web/src/components/chat/threadDetailsItems.ts
+index 60c2b6d1..dd99ef2c 100644
+--- a/apps/web/src/components/chat/threadDetailsItems.ts
++++ b/apps/web/src/components/chat/threadDetailsItems.ts
+@@ -31,6 +31,7 @@ export const THREAD_DETAILS_ITEMS = [
+   { id: "tasks", label: msg("Agent tasks"), defaultVisible: false },
+   { id: "usage", label: msg("Usage limits"), defaultVisible: false },
+   { id: "context", label: msg("Context window"), defaultVisible: false },
++  { id: "cost", label: msg("Cost"), defaultVisible: false },
+   {
+     id: "machineLoad",
+     label: msg({ context: "thread details item: CPU, memory and disk use" })`Machine load`,
+@@ -108,6 +109,7 @@ export const THREAD_DETAILS_BLOCKS = [
+   { id: "tasks", group: null, label: msg("Agent tasks") },
+   { id: "usage", group: null, label: msg("Usage limits") },
+   { id: "context", group: null, label: msg("Context window") },
++  { id: "cost", group: null, label: msg("Cost") },
+   {
+     id: "machineLoad",
+     group: null,
+diff --git a/packages/client-runtime/src/state/server.ts b/packages/client-runtime/src/state/server.ts
+index 9444a683..0aa81284 100644
+--- a/packages/client-runtime/src/state/server.ts
++++ b/packages/client-runtime/src/state/server.ts
+@@ -1795,6 +1795,11 @@ export function createServerEnvironmentAtoms<R, E>(
+       label: "environment-data:server:home-widgets:live",
+       tag: WS_METHODS.homeWidgetsSubscribe,
+     }),
++    threadUsage: createEnvironmentRpcQueryAtomFamily(runtime, {
++      label: "environment-data:server:thread-usage",
++      tag: WS_METHODS.serverGetThreadUsage,
++      staleTimeMs: 10_000,
++    }),
+     // A cold transcript scan is measured in seconds, so persist settled daily summaries
+     // locally and keep results warm across window switches and revisits. Automatic reads
+     // allow the server to reuse a recent superset scan; explicit Refresh forces a fresh scan.
+diff --git a/packages/contracts/src/rpc.ts b/packages/contracts/src/rpc.ts
+index d30f5d94..1821c4ec 100644
+--- a/packages/contracts/src/rpc.ts
++++ b/packages/contracts/src/rpc.ts
+@@ -448,7 +448,14 @@ import {
+   ProviderConsumeResetCreditInput,
+   ProviderConsumeResetCreditResult,
+ } from "./providerUsageLimits.ts";
+-import { UsagePricing, UsageReadError, UsageSummary, UsageSummaryInput } from "./usage.ts";
++import {
++  ThreadUsage,
++  ThreadUsageInput,
++  UsagePricing,
++  UsageReadError,
++  UsageSummary,
++  UsageSummaryInput,
++} from "./usage.ts";
+ import { WrappedHistory, WrappedReadError } from "./wrapped.ts";
+ import {
+   StorageCleanupReport,
+@@ -708,6 +715,7 @@ export const WS_METHODS = {
+   serverSignalProcess: "server.signalProcess",
+   serverReportClientActivity: "server.reportClientActivity",
+   serverGetUsageSummary: "server.getUsageSummary",
++  serverGetThreadUsage: "server.getThreadUsage",
+   serverRefreshUsageRates: "server.refreshUsageRates",
+   serverGetWrappedHistory: "server.getWrappedHistory",
+ 
+@@ -1370,6 +1378,12 @@ const WsServerGetUsageSummaryRpc = Rpc.make(WS_METHODS.serverGetUsageSummary, {
+   error: Schema.Union([EnvironmentAuthorizationError, UsageReadError]),
+ });
+ 
++const WsServerGetThreadUsageRpc = Rpc.make(WS_METHODS.serverGetThreadUsage, {
++  payload: ThreadUsageInput,
++  success: ThreadUsage,
++  error: Schema.Union([EnvironmentAuthorizationError, UsageReadError]),
++});
++
+ const WsServerRefreshUsageRatesRpc = Rpc.make(WS_METHODS.serverRefreshUsageRates, {
+   payload: Schema.Struct({}),
+   success: UsagePricing,
+@@ -2893,6 +2907,7 @@ export const WsRpcGroup = RpcGroup.make(
+   WsServerListTextGeneratorModelsRpc,
+   WsServerPrepareTriageRpc,
+   WsServerGetUsageSummaryRpc,
++  WsServerGetThreadUsageRpc,
+   WsServerRefreshUsageRatesRpc,
+   WsServerGetWrappedHistoryRpc,
+   WsServerSignalProcessRpc,
+diff --git a/packages/contracts/src/usage.ts b/packages/contracts/src/usage.ts
+index 962b98de..7676448f 100644
+--- a/packages/contracts/src/usage.ts
++++ b/packages/contracts/src/usage.ts
+@@ -4,6 +4,7 @@ import {
+   ForwardCompatibleArray,
+   NonBlankString,
+   NonNegativeInt,
++  ThreadId,
+   TrimmedNonEmptyString,
+ } from "./baseSchemas.ts";
+ import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
+@@ -194,6 +195,29 @@ export const UsageSummary = Schema.Struct({
+ });
+ export type UsageSummary = typeof UsageSummary.Type;
+ 
++/** One thread's API cost, including its subagent threads. */
++export const ThreadUsageInput = Schema.Struct({
++  threadId: ThreadId,
++});
++export type ThreadUsageInput = typeof ThreadUsageInput.Type;
++
++export const ThreadUsageModel = Schema.Struct({
++  provider: UsageProviderKind,
++  model: TrimmedNonEmptyString,
++  costUsd: Schema.Number,
++  costSource: UsageCostSource,
++});
++export type ThreadUsageModel = typeof ThreadUsageModel.Type;
++
++export const ThreadUsage = Schema.Struct({
++  totalCostUsd: Schema.Number,
++  rootCostUsd: Schema.Number,
++  subagentsCostUsd: Schema.Number,
++  subagentCount: NonNegativeInt,
++  models: Schema.Array(ThreadUsageModel),
++});
++export type ThreadUsage = typeof ThreadUsage.Type;
++
+ export class UsageReadError extends Schema.TaggedError<UsageReadError>()("UsageReadError", {
+   reason: Schema.Literals(["scanFailed", "invalidWindow"]),
+   detail: TrimmedNonEmptyString,
