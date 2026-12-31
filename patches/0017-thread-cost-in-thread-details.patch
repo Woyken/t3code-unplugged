@@ -1124,7 +1124,7 @@ index 00000000..5a124c93
 +  );
 +}
 diff --git a/apps/web/src/components/chat/ThreadDetailsPanel.tsx b/apps/web/src/components/chat/ThreadDetailsPanel.tsx
-index 9905562a..4803ea51 100644
+index 9905562a..c434aa5d 100644
 --- a/apps/web/src/components/chat/ThreadDetailsPanel.tsx
 +++ b/apps/web/src/components/chat/ThreadDetailsPanel.tsx
 @@ -21,6 +21,7 @@ import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
@@ -1144,7 +1144,7 @@ index 9905562a..4803ea51 100644
 +              key={props.threadId}
 +              environmentId={props.environmentId}
 +              threadId={props.threadId}
-+              refreshKey={props.usage.contextWindow?.updatedAt}
++              refreshKey={props.usage.contextWindow?.updatedAt ?? null}
 +            />
 +          ) : null,
            machineLoad: visible.machineLoad ? (
